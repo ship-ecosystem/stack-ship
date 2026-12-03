@@ -6,6 +6,10 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
 
 - [Requirements](#requirements)
 - [Install and start](#install-and-start)
+  - [Linux and macOS installer](#linux-and-macos-installer)
+  - [Windows installer](#windows-installer)
+  - [Download an archive manually](#download-an-archive-manually)
+  - [Build from source](#build-from-source)
 - [Services](#services)
 - [Connect an app](#connect-an-app)
 - [Proxy options and overrides](#proxy-options)
@@ -37,37 +41,108 @@ flowchart LR
 - Docker Engine or Docker Desktop with Linux containers and a Compose plugin that supports `--progress` and `up --wait`.
 - Docker Buildx to resolve registry image digests when packaging a production release.
 - Registry access on the build machine. If a release references registry images by digest, the deployment host also needs access to pull those images.
-- `curl`, `tar`, and `sha256sum` or `shasum` for installation on Linux or macOS. Go 1.26 or newer is required for builds from source.
+- `curl`, `tar`, and `sha256sum` or `shasum` for the Linux and macOS installer. The Windows installer uses Windows PowerShell 5.1 or PowerShell 7 and Windows' built-in `tar.exe`. [Microsoft's Windows tar guide](https://learn.microsoft.com/en-us/windows/tar/)
+- Go 1.26 or newer if you choose to build from source.
 
 ## Install and start
 
-On Linux or macOS, run the installer from the parent directory where you want the stack. Use the `install.sh` asset from a [tagged Stack Ship release](https://github.com/ship-ecosystem/stack-ship/releases).
+Precompiled executables are available for x64 (`amd64`) and ARM64 (`arm64`). Debian and Ubuntu, RHEL and Fedora, and Arch Linux use the same statically linked Linux executable for their CPU architecture. Both installers put the executable in the project folder and verify the downloaded archive against the release's SHA-256 manifest.
+
+### Linux and macOS installer
+
+Run these commands on Debian, Ubuntu, RHEL, Fedora, Arch Linux, or macOS from the parent directory where you want the stack. The installer selects the archive for your operating system and CPU.
 
 ```sh
 INSTALL_URL=https://github.com/ship-ecosystem/stack-ship/releases/latest/download/install.sh
 curl -fsSL "$INSTALL_URL" | sh -s -- -o application_stack
+cd application_stack
+./ship --version
+./ship init
 ```
 
-The installer verifies the archive checksum, creates `application_stack`, and places the `ship` executable inside it. Add `--version vX.Y.Z` to select a release. Rerun the installer with the same `-o` to update the executable and keep the project configuration. On Windows, extract `ship.exe` from the matching release archive into your project folder and run `./ship.exe` in PowerShell.
+Add `--version v0.1.0` after the output directory to install a specific release. Rerun the command with the same `-o` from the parent directory to update the executable and retain the project configuration.
 
-You can also build the executable from this repository.
+### Windows installer
+
+Open PowerShell in the parent directory for the stack and run these commands.
+
+```powershell
+$installer = Join-Path $env:TEMP 'stack-ship-install.ps1'
+Invoke-WebRequest -UseBasicParsing `
+  -Uri 'https://github.com/ship-ecosystem/stack-ship/releases/latest/download/install.ps1' `
+  -OutFile $installer
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Output .\application_stack
+Set-Location .\application_stack
+.\ship.exe --version
+.\ship.exe init
+```
+
+Add `-Version v0.1.0` to pin a version. Rerun the installer with the same `-Output` to update `ship.exe` while retaining the project files. The execution policy option applies to the child PowerShell process that runs the installer.
+
+### Download an archive manually
+
+From [GitHub Releases](https://github.com/ship-ecosystem/stack-ship/releases), download the archive for your machine and the matching `SHA256SUMS` file.
+
+| Operating system | x64 | ARM64 | Executable |
+| --- | --- | --- | --- |
+| Linux (Debian, Ubuntu, RHEL, Fedora, Arch) | `ship-stack_linux_amd64.tar.gz` | `ship-stack_linux_arm64.tar.gz` | `ship` |
+| macOS | `ship-stack_darwin_amd64.tar.gz` | `ship-stack_darwin_arm64.tar.gz` | `ship` |
+| Windows | `ship-stack_windows_amd64.tar.gz` | `ship-stack_windows_arm64.tar.gz` | `ship.exe` |
+
+Compare the archive's SHA-256 digest with its entry in `SHA256SUMS`. Use `sha256sum ARCHIVE` on Linux, `shasum -a 256 ARCHIVE` on macOS, or `Get-FileHash -Algorithm SHA256 ARCHIVE` in PowerShell. Create your project folder and extract the archive there. For example, on x64 Linux:
+
+```sh
+mkdir application_stack
+tar -xzf ship-stack_linux_amd64.tar.gz -C application_stack
+cd application_stack
+./ship init
+```
+
+On x64 Windows, run the equivalent commands in PowerShell.
+
+```powershell
+New-Item -ItemType Directory .\application_stack
+tar.exe -xzf ship-stack_windows_amd64.tar.gz -C .\application_stack
+Set-Location .\application_stack
+.\ship.exe init
+```
+
+### Build from source
+
+Install Git and Go 1.26 or newer. Run these commands on Linux or macOS to build for your current machine.
 
 ```sh
 git clone https://github.com/ship-ecosystem/stack-ship.git
 mkdir application_stack
 cd stack-ship
-go build -o ../application_stack/ship ./cmd/ship-stack
-cd ..
+CGO_ENABLED=0 go build -trimpath -o ../application_stack/ship ./cmd/ship-stack
+cd ../application_stack
+./ship init
 ```
 
-Run `init` from the stack directory to generate Compose files, environment files, and service configuration beside the executable. Stack Ship also resolves project paths from the executable's location when you invoke it from another directory.
+On Windows, run the commands in PowerShell and build `ship.exe` into the project directory.
+
+```powershell
+git clone https://github.com/ship-ecosystem/stack-ship.git
+New-Item -ItemType Directory .\application_stack
+Set-Location .\stack-ship
+go build -trimpath -o ../application_stack/ship.exe ./cmd/ship-stack
+Set-Location ..\application_stack
+.\ship.exe init
+```
+
+For a specific source version, check out its `vX.Y.Z` tag before running `go build`. The resulting executable uses the same project layout as the installer.
+
+### Start the stack
+
+From your project directory, `init` generates the Compose files, environment files, and service configuration beside the executable. Stack Ship also resolves project paths from the executable's location when you invoke it from another directory. After init, check the generated files and start the services.
 
 ```sh
-cd application_stack
-./ship init
 ./ship check
 ./ship up
 ```
+
+On Windows, use `.\ship.exe check` and `.\ship.exe up`.
 
 The wizard groups providers by category and previews the services, routes, and files before saving. Use the arrow keys to move, Space to toggle providers, Enter to confirm, Ctrl+U to go back, and Ctrl+C to cancel. Use `--plain` for numbered prompts or set `NO_COLOR=1` to turn off color. The wizard reopens with saved choices when run again.
 
@@ -275,7 +350,7 @@ Unit tests exercise generation for every listed provider, connection settings, p
 
 To verify the wizard manually, copy the source-built binary into a temporary folder as `ship`, then run `./ship init` there. Select providers from two groups, configure a Caddy route, go back once with Ctrl+U, confirm the review, then run `./ship check`. Run `init` again and press Ctrl+C before confirming to check that it preserves your saved choices.
 
-To package a release locally, run `scripts/build-release.sh v0.1.0`. It writes Linux, macOS, and Windows archives for amd64 and arm64, the installer, and `SHA256SUMS` to `dist/`. The release workflow publishes these assets when a matching tag is pushed to the project repository.
+To package a release locally, run `scripts/build-release.sh v0.1.0`. It writes Linux, macOS, and Windows archives for amd64 and arm64, `install.sh`, `install.ps1`, and `SHA256SUMS` to `dist/`. The release workflow publishes these assets when a matching tag is pushed to the project repository. To test installer behavior from the repository root, run `sh scripts/smoke-installer.sh` on Linux or macOS, or `./scripts/smoke-installer.ps1` on Windows.
 
 To exercise the POSIX installer from local assets before publishing:
 

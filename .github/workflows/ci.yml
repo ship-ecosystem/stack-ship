@@ -20,6 +20,11 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+      - if: runner.os != 'Windows'
+        run: sh scripts/smoke-installer.sh
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/smoke-installer.ps1
 
   contract-and-smoke:
     runs-on: ubuntu-latest
