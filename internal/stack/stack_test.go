@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -267,5 +268,135 @@ func TestAutomaticTLSCanShareTheProxyWithManualAndPlainRoutes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
+	dir := t.TempDir()
+	legacy := []byte(`{
+		"name":"existing-stack",
+		"network":"existing-network",
+		"services":{"postgres":"postgres","reporting":"postgres"},
+		"proxy":{"provider":"none","httpPort":80,"httpsPort":443,"bind":"127.0.0.1"},
+		"routes":[]
+	}`)
+	if err := os.WriteFile(filepath.Join(dir, StackFile), legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []byte("# preserved\nSTACK_POSTGRES_DB_PASSWORD=local-override\nAPP_CUSTOM=previous\n")
+	if err := os.WriteFile(filepath.Join(dir, EnvFile), env, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := Prepare(dir, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.SaveWithReport(&before); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := os.ReadFile(filepath.Join(dir, ConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{`"externalNetwork": "existing-network"`, `"database": "postgres"`, `"postgres-reporting": "reporting"`} {
+		if !bytes.Contains(shared, []byte(text)) {
+			t.Errorf("missing %s in the shared configuration", text)
+		}
+	}
+	current, err := Load(dir)
+	if err != nil || !sameConfig(before, current) {
+		t.Fatalf("migration changed runtime identities: %v", err)
+	}
+	settings, err := os.ReadFile(filepath.Join(dir, ProductionEnv))
+	if err != nil || !bytes.Contains(settings, []byte("STACK_POSTGRES_DB_PASSWORD=local-override\n")) {
+		t.Fatal("production settings did not seed the current credential", err)
+	}
+	settings = bytes.ReplaceAll(settings, []byte("local-override"), []byte("production-override"))
+	if err := os.WriteFile(filepath.Join(dir, ProductionEnv), settings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(next.Services, "reporting")
+	project, err = Prepare(dir, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := project.SaveWithReport(&current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := map[string]string{
+		".env:APP_CUSTOM": "Kept",
+		".env.production:STACK_POSTGRES_DB_PASSWORD":            "Kept",
+		".env.example:STACK_REPORTING_DB_PASSWORD":              "Removed",
+		ConnectionsDir + "/postgres.production.env:DB_PASSWORD": "Updated",
+		ConnectionsDir + "/reporting.env:DB_HOST":               "Removed",
+	}
+	for _, file := range reports {
+		for _, change := range file.Changes {
+			key := file.File + ":" + change.Key
+			if expected, found := wanted[key]; found {
+				if change.Status != expected {
+					t.Errorf("%s: got %s, want %s", key, change.Status, expected)
+				}
+				delete(wanted, key)
+			}
+		}
+	}
+	if len(wanted) > 0 {
+		t.Fatalf("missing environment changes: %v", wanted)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ConnectionsDir, "reporting.env")); !os.IsNotExist(err) {
+		t.Fatal("stale generated connection file still present", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, EnvFile))
+	if err != nil || !bytes.HasPrefix(data, env) {
+		t.Fatal("existing user settings were changed", err)
+	}
+}
+
+func TestProductionProxyBuildEmbedsConfigsWithoutCredentials(t *testing.T) {
+	dir := t.TempDir()
+	config := ForDirectory(dir)
+	config.Services["redis"] = "redis"
+	config.Proxy.Provider = "nginx"
+	config.Proxy.Bind = "0.0.0.0"
+	config.Routes = []Route{{Host: "api.example.com", Service: "api", Port: 3000, Protocol: "http", TLS: "public"}}
+	project, err := Prepare(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := project.Save(nil); err != nil {
+		t.Fatal(err)
+	}
+	build, err := project.production("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(build.dir)
+	if len(build.images) != 2 {
+		t.Fatalf("expected proxy and ACME helper images, got %v", build.images)
+	}
+	for name, target := range map[string]string{ProxyName: "default.conf /etc/nginx/conf.d/default.conf", acmeService: "certbot.sh /opt/ship-stack/certbot.sh"} {
+		file, err := os.ReadFile(filepath.Join(build.dir, AssetsDir, "proxy", "Dockerfile."+name))
+		if err != nil || !bytes.Contains(file, []byte("COPY "+target)) {
+			t.Fatal("missing portable proxy image file", err)
+		}
+		mounts := build.services[name]["volumes"].([]any)
+		for _, mount := range mounts {
+			if strings.HasPrefix(mount.(string), "./") {
+				t.Fatalf("%s retains a generated project bind", name)
+			}
+		}
+	}
+	if !slices.Contains(build.settings.Required, "STACK_REDIS_REDIS_PASSWORD") {
+		t.Fatal("required runtime setting omitted from release plan")
 	}
 }

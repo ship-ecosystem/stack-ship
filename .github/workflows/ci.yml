@@ -34,5 +34,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: cmp internal/catalog/service-environment.json .ship-spec/contracts/service-environment.json
+      - run: cmp internal/stack/schema/ship.schema.json .ship-spec/schemas/ship.schema.json
+      - run: cmp internal/stack/schema/ship-release.schema.json .ship-spec/schemas/ship-release.schema.json
+      - run: npm ci --prefix .ship-spec
       - run: go build -o ./bin/ship-stack ./cmd/ship-stack
-      - run: scripts/smoke.sh ./bin/ship-stack
+      - run: SHIP_SPEC_DIR="$PWD/.ship-spec" scripts/smoke.sh ./bin/ship-stack

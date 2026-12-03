@@ -75,10 +75,15 @@ for database in postgres reporting; do
 	' | grep -qx f
 done
 compose exec -T redis redis-cli ping | grep -qx PONG
-stack_cli env --service postgres --service REPORTING=reporting --service redis --service seaweedfs --output "$stack/ship-connections-smoke.env"
-grep -qx 'DB_HOST=postgres' "$stack/ship-connections-smoke.env"
-grep -qx 'REPORTING_DB_HOST=reporting' "$stack/ship-connections-smoke.env"
-grep -qx 'AWS_ENDPOINT=http://seaweedfs:8333' "$stack/ship-connections-smoke.env"
+connections="$stack/.ship-stack/connections"
+grep -qx 'DB_HOST=postgres' "$connections/postgres.env"
+grep -qx 'DB_HOST=reporting' "$connections/reporting.env"
+grep -qx 'AWS_ENDPOINT=http://seaweedfs:8333' "$connections/seaweedfs.env"
+if [ -n "${SHIP_SPEC_DIR:-}" ]; then
+	node "$SHIP_SPEC_DIR/tools/check-ship-json.mjs" "$stack/ship.json"
+	stack_cli release --tag smoke --no-env
+	node "$SHIP_SPEC_DIR/tools/check-release.mjs" "$stack/dist/ship/smoke"
+fi
 stack_cli down
 docker network inspect "$network" >/dev/null
 docker volume inspect "${network}_postgres_data" "${network}_postgres-reporting_data" >/dev/null
