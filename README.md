@@ -13,10 +13,15 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
 - [Services](#services)
 - [Connect an app](#connect-an-app)
 - [Proxy options and overrides](#proxy-options)
+  - [Development HTTPS and production domains](#development-https-and-production-domains)
+  - [Trust the development CA](#trust-the-development-ca)
+  - [Customize the proxy](#customize-the-proxy)
 - [Stack files and commands](#stack-files-and-commands)
 - [Build and release](#build-and-release)
 - [Troubleshooting](#troubleshooting)
 - [Development and testing](#development-and-testing)
+  - [Test both proxy profiles from source](#test-both-proxy-profiles-from-source)
+  - [Test installers and the wizard](#test-installers-and-the-wizard)
 
 The stack owns its Compose project, network setup, and service volumes. Each app can run its own `up`, `down`, and `release` commands. Backing services are reachable on the shared network by their Compose service names. The stack publishes host ports for the configured proxy listeners.
 
@@ -131,7 +136,7 @@ Set-Location ..\application_stack
 .\ship.exe init
 ```
 
-For a specific source version, check out its `vX.Y.Z` tag before running `go build`. The resulting executable uses the same project layout as the installer.
+The installers fetch a published release. Build from `main` to test changes before the next release, or check out a `vX.Y.Z` tag before building to match a specific release. The source-built executable uses the same project layout as the installer.
 
 ### Start the stack
 
@@ -228,44 +233,32 @@ Each selected instance has a stable DNS name on the shared network and credentia
 
 A route uses `HOST=SERVICE:PORT[,PROTOCOL[,TLS]]`. Protocol controls the upstream and defaults to `http`. Use `https`, `grpc` for cleartext gRPC, or `grpcs` for a TLS-enabled gRPC upstream. For upstream TLS, use a certificate valid for the upstream's DNS name and trusted by the proxy container. WebSocket upgrades work on ordinary HTTP routes. Configure a gRPC route with TLS for Caddy and Traefik. NGINX also supports plaintext gRPC listeners.
 
-TLS controls the public listener:
+Each route endpoint selects how the client connects to the proxy.
 
-- **`off`** serves plain HTTP and is the default. The proxy binds to `127.0.0.1` by default.
+- **`off`** serves plain HTTP and is the default for a development route passed on the command line.
 - **`local`** serves HTTPS in development with a local certificate authority. It works with hostnames such as `api.localhost` on Caddy, NGINX, and Traefik.
-- **`public`** issues and renews Let's Encrypt certificates. Caddy and Traefik handle ACME directly. With NGINX, Ship Stack runs Certbot as `ship_acme` and NGINX serves the HTTP-01 challenge. Point public DNS to the host and make ports 80 and 443 reachable. The wizard offers to switch to the public listener, and unattended setup requires `--bind 0.0.0.0` with ports 80 and 443. Other routes on the same proxy use that listener too.
-- **`files`** loads `certs/<hostname>.crt` and `certs/<hostname>.key` for any of the three providers. The certificate and key belong on the host running the stack.
+- **`public`** issues and renews Let's Encrypt certificates for a publicly reachable hostname. Caddy and Traefik handle ACME directly. With NGINX, Ship Stack runs Certbot as `ship_acme` and NGINX serves the HTTP-01 challenge. Point public DNS to the proxy host and make ports 80 and 443 reachable. Use `local` for `localhost` and `*.localhost`.
+- **`files`** loads a PEM certificate chain and matching private key from `certs/<hostname>.crt` and `certs/<hostname>.key`. Use the hostname for the relevant environment and supply the pair before validating or starting it. All three providers support this mode.
 
-For example, to put an existing app service called `api-web` behind NGINX with automatic TLS:
-
-```sh
-./ship init --no-interaction --proxy nginx --bind 0.0.0.0 \
-  --http-port 80 --https-port 443 --route api.example.com=api-web:3000,http,public
-./ship check
-./ship up
-./ship logs --follow ship_acme
-```
-
-Replace `api.example.com` with your public hostname. Certificate issuance continues after the containers start. NGINX starts serving HTTPS for the hostname when Certbot publishes the certificate and picks up renewals automatically. Keep the generated ACME volumes across deployments to retain issued certificates and renewal state. With Caddy and Traefik, check `./ship logs --follow ship-proxy`.
+Automatic certificate issuance continues after the containers start. In the deployed release directory, follow `docker compose logs --follow ship_acme` for NGINX or `docker compose logs --follow ship-proxy` for Caddy and Traefik. Keep the generated volumes across deployments to retain issued certificates and renewal state.
 
 Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. Ship Stack writes the base proxy configuration under `docker/ship-stack/proxy/`.
 
 ### Development HTTPS and production domains
 
-In `init`, add one route per upstream service. Choose the development hostname and HTTPS mode, then add a production hostname or select **Development only**. The wizard reviews both URLs before saving. For example:
+In `init`, enter the app's shared network alias and container port. Choose the development hostname and HTTPS mode, then add a production hostname or select **Development only**. The wizard suggests a `*.localhost` name and local HTTPS for development, and reviews both URLs before saving.
+
+The following unattended setup assumes `api-web` listens on port `3000` inside its container and is attached to the shared network. Replace `api.example.com` with your production hostname before deployment.
 
 ```sh
-./ship init --no-interaction --proxy caddy \
+./ship init --no-interaction --proxy caddy --https-port 8443 \
   --development-route api.localhost=api-web:3000,http,local \
   --production-route api.localhost=api.example.com,public
 ./ship check
 ./ship up
-./ship tls export-ca --output dev-ca.pem
-curl --cacert dev-ca.pem https://api.localhost
 ```
 
-Import the exported public CA certificate into the browser or operating system trust store. In Postman, import the PEM under **Settings → Certificates → CA certificates**. Ship Stack keeps the development CA and certificate keys in local runtime state. Caddy keeps its development CA in its Docker data volume. Run `up` again to refresh Ship-managed NGINX or Traefik certificates approaching expiration. [Postman certificate settings](https://learning.postman.com/docs/use/send-requests/authorization/certificates/#add-a-ca-certificate)
-
-The route is saved in `ship-stack.json` with a shared upstream and two endpoint settings:
+The route in `ship-stack.json` shares its upstream across both endpoints.
 
 ```json
 {
@@ -277,9 +270,40 @@ The route is saved in `ship-stack.json` with a shared upstream and two endpoint 
 }
 ```
 
-`./ship up` uses the development endpoints. `./ship build` and `./ship release` render the production endpoints and their corresponding service URLs, such as the Mercure public URL. Omit a route's `production` endpoint to keep it development-only. `--development-route` replaces the route list when specified. `--production-route DEV_HOST=PROD_HOST[,TLS]` adjusts the matching route, and `--production-route DEV_HOST=` removes its production endpoint. Existing flat `host` and `tls` routes and the `--route` flag continue to configure both environments. `--route` with `local` TLS creates a development-only route.
+| Listener | Default for a new profile | `ship-stack.json` | Unattended `init` flags |
+| --- | --- | --- | --- |
+| Development | `127.0.0.1`, ports `80` and `443` | `proxy.bind`, `proxy.httpPort`, `proxy.httpsPort` | `--bind`, `--http-port`, `--https-port` |
+| Production | `0.0.0.0`, ports `80` and `443` | `proxy.production.bind`, `proxy.production.httpPort`, `proxy.production.httpsPort` | `--production-bind`, `--production-http-port`, `--production-https-port` |
 
-The existing listener fields in `ship-stack.json` set the development listener. An optional `proxy.production` object accepts `bind`, `httpPort`, and `httpsPort`. The CLI options are `--production-bind`, `--production-http-port`, and `--production-https-port`. New production endpoints default to all IPv4 interfaces on ports 80 and 443. Let’s Encrypt requires a public hostname and those public listener settings. Local development defaults to loopback and supports alternate ports such as `--https-port 8443`.
+Public TLS requires an all-interface listener on ports 80 and 443 for its environment. With a nonstandard development port, include it in browser URLs, callbacks, and allowed origins. The apps keep using the same shared network and internal ports. For services that publish external URLs, such as Mercure, check the generated values in `.env.example` and `.env.production.example` for the two profiles.
+
+| Route option | Effect |
+| --- | --- |
+| `--development-route HOST=SERVICE:PORT[,PROTOCOL[,TLS]]` | Replaces the saved route list with all `--development-route` entries from that invocation. Each entry starts as development-only. |
+| `--production-route DEV_HOST=PROD_HOST[,TLS]` | Adds or updates the production endpoint on a matching development route. TLS defaults to `public` for this option. |
+| `--production-route DEV_HOST=` | Removes that route's production endpoint. |
+| `--route HOST=SERVICE:PORT[,PROTOCOL[,TLS]]` | Configures the same endpoint in both environments using the legacy format. A route with `local` TLS is development-only. |
+
+`./ship up` uses the development profile. `./ship build` and `./ship release` use the production profile and skip development-only routes. If all routes are development-only, the production bundle contains the configured shared services. A proxy-only stack needs at least one production endpoint to build a production bundle.
+
+When upgrading, existing flat `host` and `tls` routes keep their shared behavior. Run `./ship init` to review and change the saved routes interactively, then run `./ship check` and `./ship up`. For unattended migration, pass every development route you want to keep, plus a `--production-route` for each one that should appear in the release. To change only a saved route's production hostname, use `--production-route` by itself with `init --no-interaction`.
+
+### Trust the development CA
+
+After starting a stack with a `local` TLS route, export its public CA certificate. The sample uses port `8443`.
+
+```sh
+./ship tls export-ca --output dev-ca.pem
+curl --cacert dev-ca.pem https://api.localhost:8443/
+```
+
+| Client | How to trust the certificate |
+| --- | --- |
+| curl | Pass `--cacert dev-ca.pem`. On Windows PowerShell, invoke `curl.exe` and export the CA with `./ship.exe`. |
+| Postman | Open **Settings → Certificates**, enable **CA certificates**, and select `dev-ca.pem`. Keep SSL certificate verification enabled. |
+| Browser | Import `dev-ca.pem` as a trusted root CA in the browser or its operating system trust store, then reopen the development URL. |
+
+HTTPS trust is configured in the client before the HTTP request. The exported PEM contains just the public CA certificate and can be shared with developers who need to use that stack. Caddy keeps its development CA in its Docker data volume. NGINX and Traefik use the project CA under `.ship-stack/tls/`, where Ship keeps private keys and refreshes expiring site certificates on `up`. If the CA changes after deleting local state or switching providers, export the current CA and replace the previously trusted certificate. [curl certificate options](https://curl.se/docs/manpage.html#--cacert) · [Postman certificate settings](https://learning.postman.com/docs/use/send-requests/authorization/certificates/#add-a-ca-certificate)
 
 ### Customize the proxy
 
@@ -293,6 +317,8 @@ Create override files alongside `ship.json`. Stack Ship applies the shared file 
 | Traefik dynamic YAML | `routes.yml.override` | `routes.yml.development.override` | `routes.yml.production.override` |
 
 For Caddy, put `header X-Content-Type-Options nosniff` in `Caddyfile.override`. For NGINX, put `add_header X-Content-Type-Options nosniff always;` in `nginx.conf.override`. Enter directives directly inside each fragment. Caddy and NGINX apply their native rules when directives repeat. Traefik merges YAML mappings recursively and replaces lists supplied by the environment layer. The generated file provider and the `web` and `websecure` listener addresses stay in place.
+
+For a development-only header, put `header X-Stack-Environment development` in `Caddyfile.development.override`, or `add_header X-Stack-Environment development always;` in `nginx.conf.development.override`. To set the production value, put the equivalent directive with `production` in the matching production override. Caddy fragments apply inside each generated site block and NGINX fragments apply inside each generated HTTP or HTTPS server block for proxied traffic. Keep site addresses, listeners, and upstreams in `ship-stack.json`.
 
 For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship-stack/proxy/routes.yml`. Ship Stack numbers routes by development hostname and uses the same ID for the corresponding production route. Put middleware that targets development-only routers in `routes.yml.development.override`.
 
@@ -366,6 +392,10 @@ The deployment bundle contains Compose configuration and images. Service data li
 | Generated files are out of date | Run `./ship init --no-interaction` and then `./ship check`. Keep local Compose changes in `docker-compose.override.yml`. |
 | An app cannot reach a shared service | Verify both containers are on the same network and use the service name and container port in the corresponding `CONNECT_` entries. |
 | A proxy returns a gateway error | Confirm the app's network alias and container port match the route. Check `./ship logs --tail 100 ship-proxy` and the app logs. |
+| A client rejects the development certificate | Check the URL's hostname and port against the development endpoint. Run `./ship up`, re-export the CA, and have the client trust that PEM. |
+| The development HTTPS port is in use | Run `./ship init --no-interaction --https-port 8443` or choose another free port. Include the port in local URLs. |
+| `check` rejects a proxy override | Read the provider and environment in the error. Review that environment's override together with the shared one, then rerun `./ship check`. |
+| Public HTTPS certificates are pending | Confirm that public DNS reaches the production proxy and ports 80 and 443 are reachable. Inspect the deployed proxy or Certbot logs. |
 | A service fails to become healthy | Start with `./ship ps`, then inspect `./ship logs --tail 100 SERVICE`. Use `./ship up --wait-timeout 300` when a service needs additional startup time. |
 | A build fails | Open the private log path printed by Stack Ship, or run with `SHIP_BUILD_OUTPUT=full` to see the build output. |
 
@@ -380,7 +410,52 @@ go build -o bin/ship-stack ./cmd/ship-stack
 scripts/smoke.sh ./bin/ship-stack
 ```
 
-Unit tests exercise generation for every listed provider, connection settings, proxy rendering, and safe regeneration. With the Compose plugin installed, they also run `docker compose config` against the generated files. The smoke script needs a running Docker engine and registry access. It starts two PostgreSQL instances plus Redis, SeaweedFS, and Garage and serves a test app from a second Compose project through Caddy, NGINX, and Traefik. It verifies the consolidated connection settings, database role, cache, and retention of the network and volume after shutdown. Set `SHIP_STACK_SMOKE_PORT` if port 18080 is in use.
+Unit tests exercise generation for every listed provider, connection settings, proxy rendering, and safe regeneration. With the Compose plugin installed, they also run `docker compose config` against the generated files. The smoke script needs a running Docker engine and registry access. It starts two PostgreSQL instances plus Redis, SeaweedFS, and Garage and serves a test app from a second Compose project through Caddy, NGINX, and Traefik. It checks development HTTPS using the exported CA and verifies a development override for each provider. It also verifies the consolidated connection settings, database role, cache, and retention of the network and volume after shutdown. With `SHIP_SPEC_DIR` set to a local Ship spec checkout with its Node dependencies installed, the smoke script validates the Ship manifests and inspects the production proxy image for the production hostname and override. Set `SHIP_STACK_SMOKE_PORT` if development HTTPS port 18080 is in use.
+
+### Test both proxy profiles from source
+
+Run the following from a checkout of the Stack Ship repository on Linux or macOS. Use a spare development port if `8443` is taken. The example creates a separate project and shared network.
+
+```sh
+test_dir=$(mktemp -d)
+test_id=$(basename "$test_dir" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+network=stack-ship-test-$test_id
+go build -o "$test_dir/ship" ./cmd/ship-stack
+cd "$test_dir"
+
+./ship init --no-interaction --name "$network" --network "$network" \
+  --proxy caddy --https-port 8443 \
+  --development-route api.localhost=api-web:80,http,local \
+  --production-route api.localhost=api.example.com,public
+printf '%s\n' 'header X-Content-Type-Options nosniff' > Caddyfile.override
+printf '%s\n' 'header X-Stack-Environment development' > Caddyfile.development.override
+printf '%s\n' 'header X-Stack-Environment production' > Caddyfile.production.override
+./ship check
+./ship up
+docker run --rm -d --name "$network-api" --network "$network" \
+  --network-alias api-web nginx:1.30.8-alpine
+./ship tls export-ca --output dev-ca.pem
+curl -fsSi --retry 5 --retry-all-errors --noproxy '*' --cacert dev-ca.pem \
+  --resolve api.localhost:8443:127.0.0.1 https://api.localhost:8443/
+```
+
+Expect the test app's page over HTTPS with `X-Content-Type-Options: nosniff` and `X-Stack-Environment: development`. Build and inspect a production bundle while staying in the same test project.
+
+```sh
+./ship release --tag preview --no-env
+docker run --rm --network none --entrypoint cat "$network-ship-proxy:preview" /etc/caddy/Caddyfile
+```
+
+The bundled Caddyfile should show `api.example.com`, the shared header, and `X-Stack-Environment production`. This builds a preview bundle. To obtain a public certificate, use your real hostname and deploy the release to the host that serves it.
+
+```sh
+docker stop "$network-api"
+./ship down
+```
+
+To try the current source against an existing installation, build `go build -o bin/ship-stack ./cmd/ship-stack` in the source checkout. From there, run `./bin/ship-stack --project-directory /path/to/application_stack init` and use the same prefix for `check` and `up`. The installed executable remains available for testing the published version.
+
+### Test installers and the wizard
 
 To verify the wizard manually, copy the source-built binary into a temporary folder as `ship`, then run `./ship init` there. Select providers from two groups, configure a Caddy route, go back once with Ctrl+U, confirm the review, then run `./ship check`. Run `init` again and press Ctrl+C before confirming to check that it preserves your saved choices.
 
