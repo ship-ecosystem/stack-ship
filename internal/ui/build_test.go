@@ -42,7 +42,34 @@ func TestBuildOutputIsHiddenAndFailureKeepsPrivateLog(t *testing.T) {
 		t.Fatal("failed build did not keep a private log", err)
 	}
 	data, err := os.ReadFile(output.Name())
-	if err != nil || strings.Contains(string(data), "private build output") || !strings.Contains(string(data), "Building images") {
+	if err != nil || strings.Contains(string(data), "private build output") || !strings.Contains(string(data), "Building images complete") {
 		t.Fatal("normal output should contain only build progress", err)
+	}
+}
+
+func TestBuildActivityUsesLatestDockerOutput(t *testing.T) {
+	log, err := os.Create(filepath.Join(t.TempDir(), "build.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	for _, step := range []struct{ output, hint string }{
+		{"#9 [postgres 2/3] RUN apt-get update\n", "#9 [postgres 2/3] RUN apt-get update"},
+		{"#9 0.28 Downloading packages 10%\r#9 0.47 Downloading packages 40%", "#9 0.47 Downloading packages 40%"},
+		{"\n\x1b[31m\x1b[1A\x1b]0;window title\x07\x1b[0m\n", "#9 0.47 Downloading packages 40%"},
+		{"#9 1.12 \x1b[32mInstalled\x1b[0m\tpackages\x00\n", "#9 1.12 Installed packages"},
+	} {
+		if _, err := io.WriteString(log, step.output); err != nil {
+			t.Fatal(err)
+		}
+		if got := buildActivity(log); got != step.hint {
+			t.Errorf("build activity = %q, want %q", got, step.hint)
+		}
+	}
+}
+
+func TestClipBuildActivityLeavesRoomForWideOutput(t *testing.T) {
+	if got := clipBuildActivity("  下载进度", 8); got != "  下载…" {
+		t.Errorf("clipped build activity = %q", got)
 	}
 }
