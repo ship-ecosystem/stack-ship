@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/ship-ecosystem/ship-stack/internal/stack"
+	"github.com/ship-ecosystem/ship-stack/internal/ui"
+)
+
+func check(ctx context.Context, term *ui.Terminal, project *stack.Project, docker stack.Docker) error {
+	term.Banner("Ship Stack  /  Configuration check", project.Config.Name)
+	rows := [][]string{{"ship.json profile", "OK", "Shared configuration loaded"}}
+	bad := false
+	for _, check := range []struct {
+		name, success string
+		run           func() error
+	}{
+		{"Generated files and local settings", "Compose files, credentials, and TLS files are ready", project.ValidateGenerated},
+		{"Production settings", "Required release credentials are set", project.ValidateProduction},
+		{"Docker Compose", "Effective configuration is valid", func() error { _, err := docker.ComposeCapture(ctx, "config", "--quiet"); return err }},
+	} {
+		state, detail := "OK", check.success
+		if err := check.run(); err != nil {
+			state, detail, bad = "Error", singleLine(err.Error()), true
+		}
+		rows = append(rows, []string{check.name, state, detail})
+	}
+	printChecks(term, rows)
+	if bad {
+		return failure("Configuration check")
+	}
+	term.Status("The stack is ready to start or build.")
+	return nil
+}
+
+func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, docker stack.Docker) error {
+	term.Banner("Ship Stack  /  Doctor", project.Config.Name)
+	rows := [][]string{{"Ship Stack", "OK", version}}
+	compose, composeErr := docker.Version(ctx, "compose", "version", "--short")
+	engine, engineErr := docker.Version(ctx, "version", "--format", "{{.Server.Version}}")
+	rows = append(rows, diagnostic("Docker Compose", compose, composeErr), diagnostic("Docker Engine", engine, engineErr))
+	if engineErr != nil || composeErr != nil {
+		printChecks(term, rows)
+		term.Hint("Start Docker and check that the current user can access it.")
+		return failure("Doctor")
+	}
+	found, err := docker.NetworkExists(ctx, project.Config.Network)
+	network := diagnostic("Shared network", project.Config.Network, err)
+	if err == nil && !found {
+		network[1], network[2] = "Warning", "Run ship-stack up to create "+project.Config.Network
+	}
+	rows = append(rows, network)
+	printChecks(term, rows)
+	running, inspectErr := showContainers(ctx, term, docker)
+	if inspectErr != nil {
+		return inspectErr
+	}
+	if !running || err != nil || !found {
+		term.Hint("Run ship-stack logs SERVICE for details and ship-stack up to start or recreate services.")
+		return failure("Doctor")
+	}
+	term.Status("Every service is running.")
+	return nil
+}
+
+func diagnostic(name, value string, err error) []string {
+	if err != nil {
+		return []string{name, "Error", singleLine(err.Error())}
+	}
+	return []string{name, "OK", value}
+}
+
+func printChecks(term *ui.Terminal, rows [][]string) {
+	term.Section("Diagnostics")
+	term.StyledTable([]string{"Check", "Result", "Details"}, rows, func(column int, value string) string {
+		if column == 1 {
+			return stateColor(value)
+		}
+		return ""
+	})
+}
+
+type container struct{ Service, Name, State, Health, Image string }
+
+func decodeContainers(data []byte) ([]container, error) {
+	var result []container
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		err := json.Unmarshal(trimmed, &result)
+		return result, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var record container
+		err := decoder.Decode(&record)
+		if errors.Is(err, io.EOF) {
+			return result, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, record)
+	}
+}
+
+func showContainers(ctx context.Context, term *ui.Terminal, docker stack.Docker) (bool, error) {
+	term.Section("Containers")
+	expected, err := docker.ComposeCapture(ctx, "config", "--services")
+	if err != nil {
+		return false, err
+	}
+	output, err := docker.ComposeCapture(ctx, "ps", "--all", "--format", "json")
+	if err != nil {
+		return false, err
+	}
+	records, err := decodeContainers(output)
+	if err != nil {
+		return false, fmt.Errorf("read Compose service status: %w", err)
+	}
+	slices.SortFunc(records, func(a, b container) int { return strings.Compare(a.Name, b.Name) })
+	has := map[string]bool{}
+	rows := [][]string{}
+	all := true
+	for _, record := range records {
+		has[record.Service] = true
+		state, health := record.State, record.Health
+		if health == "" {
+			health = "—"
+		}
+		rows = append(rows, []string{record.Service, state, health, singleLine(record.Image)})
+		all = all && state == "running" && (health == "healthy" || health == "—")
+	}
+	for _, name := range strings.Fields(string(expected)) {
+		if !has[name] {
+			rows = append(rows, []string{name, "missing", "—", "—"})
+			all = false
+		}
+	}
+	if len(rows) == 0 {
+		term.Hint("No services found. Run ship-stack up.")
+		return false, nil
+	}
+	term.StyledTable([]string{"Service", "State", "Health", "Image"}, rows, func(column int, value string) string {
+		if column == 1 || column == 2 {
+			return stateColor(value)
+		}
+		return ""
+	})
+	return all, nil
+}
+
+func singleLine(text string) string { return strings.Join(strings.Fields(text), " ") }

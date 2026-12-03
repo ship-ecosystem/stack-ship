@@ -2,12 +2,9 @@
 package stack
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,7 +15,8 @@ import (
 )
 
 const (
-	ConfigFile  = "ship-stack.json"
+	ConfigFile  = "ship.json"
+	StackFile   = "ship-stack.json"
 	ComposeFile = "docker-compose.generated.yml"
 	Override    = "docker-compose.override.yml"
 	AssetsDir   = "docker/ship-stack"
@@ -27,7 +25,7 @@ const (
 
 var (
 	stackName   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
-	dnsLabel    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
+	dnsLabel    = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,38}[a-z0-9])?$`)
 	networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	domainName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -63,30 +61,14 @@ func ForDirectory(dir string) Config {
 	name = strings.Trim(name, "-")
 	if name == "" {
 		name = "shared"
+	} else if name[0] >= '0' && name[0] <= '9' {
+		name = "stack-" + name
 	}
 	return Config{
 		Name: name, Network: name + "-shared", Services: map[string]string{},
 		Proxy:  Proxy{Provider: "none", HTTPPort: 80, HTTPSPort: 443, Bind: "127.0.0.1"},
 		Routes: []Route{},
 	}
-}
-
-func Load(dir string) (Config, error) {
-	file, err := os.Open(filepath.Join(dir, ConfigFile))
-	if err != nil {
-		return Config{}, err
-	}
-	defer file.Close()
-	var config Config
-	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
-		return config, fmt.Errorf("%s: %w", ConfigFile, err)
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return config, fmt.Errorf("%s must contain exactly one JSON object", ConfigFile)
-	}
-	return config, config.Validate()
 }
 
 func ServiceNames(config Config) []string {
@@ -103,14 +85,17 @@ func (c Config) Validate() error {
 	if !ValidNetwork(c.Network) {
 		return fmt.Errorf("invalid Docker network name %q", c.Network)
 	}
-	if len(c.Services) == 0 && len(c.Routes) == 0 {
-		return errors.New("select at least one service or proxy route")
-	}
+	prefixes := map[string]string{}
 	for _, name := range ServiceNames(c) {
 		provider := c.Services[name]
-		if !dnsLabel.MatchString(name) || name == ProxyName {
+		if !dnsLabel.MatchString(name) || name == ProxyName || name == acmeService {
 			return fmt.Errorf("invalid service name %q (use a lowercase DNS label; %s is reserved)", name, ProxyName)
 		}
+		prefix := envPrefix(name)
+		if other := prefixes[prefix]; other != "" {
+			return fmt.Errorf("services %s and %s use the same environment prefix", other, name)
+		}
+		prefixes[prefix] = name
 		if _, found := catalog.Find(provider); !found {
 			return fmt.Errorf("unknown provider %q for service %q; run ship-stack services", provider, name)
 		}
@@ -161,7 +146,7 @@ func ValidHost(host string) bool {
 }
 
 func ValidUpstream(service string, port int) bool {
-	return dnsLabel.MatchString(service) && service != ProxyName && validPort(port)
+	return dnsLabel.MatchString(service) && service != ProxyName && service != acmeService && validPort(port)
 }
 
 func (r Route) Validate(proxy Proxy) error {
@@ -199,7 +184,7 @@ func ParseService(value string) (string, string, error) {
 	if !explicit {
 		provider = name
 	}
-	if !dnsLabel.MatchString(name) || name == ProxyName {
+	if !dnsLabel.MatchString(name) || name == ProxyName || name == acmeService {
 		return "", "", fmt.Errorf("invalid service name %q", name)
 	}
 	if _, found := catalog.Find(provider); !found {
@@ -225,4 +210,8 @@ func ParseRoute(value string) (Route, error) {
 		route.TLS = fields[2]
 	}
 	return route, nil
+}
+
+func sortedKeys[V any](entries map[string]V) []string {
+	return append([]string{}, slices.Sorted(maps.Keys(entries))...)
 }

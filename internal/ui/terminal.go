@@ -75,6 +75,21 @@ func (t *Terminal) Heading(text string) {
 	fmt.Fprintln(t.Output, t.Paint(text, "1;96"))
 }
 
+func (t *Terminal) Banner(title, detail string) {
+	fmt.Fprintln(t.Output, t.Paint("◆", "1;96")+" "+t.Paint(title, "1;96"))
+	if detail != "" {
+		t.Hint(detail)
+	}
+}
+
+func (t *Terminal) Hint(text string) {
+	fmt.Fprintln(t.Output, "  "+t.Paint(text, "90"))
+}
+
+func (t *Terminal) Subheading(text string) {
+	fmt.Fprintln(t.Output, "\n  "+t.Paint(text, "1;36"))
+}
+
 func (t *Terminal) Section(text string) {
 	fmt.Fprintln(t.Output, "\n"+t.Paint(text, "1;35"))
 }
@@ -92,6 +107,10 @@ var ansi = regexp.MustCompile("\\x1b\\[[0-9;]*m")
 func visibleLength(s string) int { return len([]rune(ansi.ReplaceAllString(s, ""))) }
 
 func (t *Terminal) Table(headers []string, rows [][]string) {
+	t.StyledTable(headers, rows, nil)
+}
+
+func (t *Terminal) StyledTable(headers []string, rows [][]string, style func(int, string) string) {
 	widths := make([]int, len(headers))
 	for i, header := range headers {
 		widths[i] = visibleLength(header)
@@ -109,7 +128,7 @@ func (t *Terminal) Table(headers []string, rows [][]string) {
 					largest = i
 				}
 			}
-			if widths[largest] < 10 {
+			if widths[largest] <= 4 {
 				break
 			}
 			widths[largest]--
@@ -137,11 +156,15 @@ func (t *Terminal) Table(headers []string, rows [][]string) {
 				if n < len(column) {
 					text = column[n]
 				}
-				if i == 0 && code == "" {
-					text = t.Paint(text, "36")
+				color := code
+				if color == "" && style != nil {
+					color = style(i, row[i])
 				}
-				if code != "" {
-					text = t.Paint(text, code)
+				if color == "" && i == 0 {
+					color = "36"
+				}
+				if color != "" && text != "" {
+					text = t.Paint(text, color)
 				}
 				fmt.Fprint(t.Output, text)
 				if i < len(lines)-1 {
@@ -152,6 +175,7 @@ func (t *Terminal) Table(headers []string, rows [][]string) {
 		}
 	}
 	render(headers, "1;35")
+	fmt.Fprintln(t.Output, "  "+t.Paint(strings.Repeat("─", sum(widths)+2*(len(widths)-1)), "90"))
 	for _, row := range rows {
 		render(row, "")
 	}
@@ -174,14 +198,19 @@ func (t *Terminal) View(title, detail string, lines []string, footer string) {
 		height = 24
 	}
 	padding := "  "
-	fmt.Fprint(t.Output, "\x1b[H\x1b[2J", padding, t.Paint("Ship Stack", "1;96"))
+	rule := t.Paint(strings.Repeat("─", max(width-4, 1)), "90")
+	badge := t.Paint(" Ship Stack ", "1;30;106")
+	fmt.Fprint(t.Output, "\x1b[H\x1b[2J", padding, badge)
 	if t.Step != "" && width > 30 {
 		fmt.Fprint(t.Output, "  ", t.Paint(t.Step, "90"))
 	}
-	fmt.Fprint(t.Output, "\r\n\r\n", padding, t.Paint(clip(title, width-4), "1;35"), "\r\n",
-		padding, t.Paint(clip(detail, width-4), "90"), "\r\n\r\n")
+	fmt.Fprint(t.Output, "\r\n", padding, rule, "\r\n\r\n", padding, t.Paint(clip(title, width-4), "1;96"), "\r\n",
+		padding, t.Paint(clip(detail, width-4), "37"), "\r\n\r\n")
 	for _, line := range lines {
 		fmt.Fprint(t.Output, padding, line, "\r\n")
+	}
+	if height > 8 {
+		fmt.Fprintf(t.Output, "\x1b[%d;1H%s%s", height-1, padding, rule)
 	}
 	fmt.Fprintf(t.Output, "\x1b[%d;1H%s%s", height, padding, t.Paint(clip(footer, width-4), "90"))
 }

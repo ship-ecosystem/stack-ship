@@ -6,11 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,27 +18,6 @@ import (
 )
 
 var version = "dev"
-
-const usage = `Ship Stack · shared infrastructure for Ship apps
-
-Usage
-  ship-stack [--project-directory DIR] COMMAND [OPTIONS]
-
-Configure
-  init       Select providers and routes, then write the stack files
-  generate   Refresh generated files after editing ship-stack.json
-  services   Browse service providers and their connection settings
-  env        Export connection settings for the selected app services
-  check      Validate the generated files and effective Docker Compose model
-
-Run
-  up         Create or adopt the network and start the stack
-  down       Stop the stack and keep its data volumes and network
-  ps         Show services and health
-  logs       View Compose logs
-
-Run ship-stack COMMAND --help for command options.
-`
 
 type repeated []string
 
@@ -67,10 +44,8 @@ func main() {
 
 func flags(name, synopsis string) *flag.FlagSet {
 	set := flag.NewFlagSet(name, flag.ContinueOnError)
-	set.Usage = func() {
-		fmt.Fprintln(set.Output(), "Usage: ship-stack "+synopsis)
-		set.PrintDefaults()
-	}
+	set.SetOutput(os.Stdout)
+	set.Usage = func() { commandHelp(ui.New(os.Stdin, os.Stdout, false), set, synopsis) }
 	return set
 }
 
@@ -87,9 +62,10 @@ func parse(set *flag.FlagSet, args []string) error {
 func run(ctx context.Context, args []string) error {
 	restore := ui.PrepareOutput(os.Stdout)
 	defer restore()
+	term := ui.New(os.Stdin, os.Stdout, false)
 	global := flags("ship-stack", "[--project-directory DIR] COMMAND [OPTIONS]")
-	global.Usage = func() { fmt.Fprint(global.Output(), usage) }
-	dirFlag := global.String("project-directory", ".", "Directory containing ship-stack.json")
+	global.Usage = func() { help(term) }
+	dirFlag := global.String("project-directory", ".", "Directory containing ship.json")
 	showVersion := global.Bool("version", false, "Show version")
 	if err := global.Parse(args); err != nil {
 		return err
@@ -99,10 +75,12 @@ func run(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stdout, "ship-stack "+version)
 		return nil
 	}
-	term := ui.New(os.Stdin, os.Stdout, false)
-	if len(args) == 0 || args[0] == "help" {
-		fmt.Fprint(os.Stdout, usage)
+	if len(args) == 0 || (len(args) == 1 && args[0] == "help") {
+		help(term)
 		return nil
+	}
+	if args[0] == "help" {
+		args = []string{args[1], "--help"}
 	}
 	dir, err := filepath.Abs(*dirFlag)
 	if err != nil {
@@ -120,9 +98,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		printCatalog(term)
 		return nil
-	case "env":
-		return exportEnv(dir, args)
-	case "generate", "check", "up", "down", "ps", "logs":
+	case "check", "doctor", "up", "down", "ps", "logs", "build", "release":
 		return lifecycle(ctx, term, dir, command, args)
 	default:
 		return fmt.Errorf("unknown command %q; run ship-stack --help", command)
@@ -233,17 +209,20 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := project.Save(old); err != nil {
+	reports, err := project.SaveWithReport(old)
+	if err != nil {
 		return err
 	}
-	term.Heading("Ship Stack · " + config.Name)
-	term.Status("Configuration saved")
+	term.Banner("Ship Stack  /  Setup complete", config.Name)
+	term.Status("Configuration and Docker files saved")
 	printSummary(term, config)
-	fmt.Fprintln(term.Output, "\nRun ship-stack up to start the stack.")
+	printEnvironments(term, reports)
+	printNext(term, config)
 	return nil
 }
 
 func printSummary(term *ui.Terminal, config stack.Config) {
+	term.Section("Stack")
 	term.Table([]string{"Network", "Reverse proxy"}, [][]string{{config.Network, config.Proxy.Provider}})
 	for _, group := range catalog.Groups {
 		var rows [][]string
@@ -283,73 +262,22 @@ func printCatalog(term *ui.Terminal) {
 	}
 }
 
-var envPrefix = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
-
-func exportEnv(dir string, args []string) error {
-	set := flags("env", "env --service [PREFIX=]SERVICE [OPTIONS]")
-	var services repeated
-	set.Var(&services, "service", "Select a stack service by name; optional PREFIX=NAME namespaces its keys")
-	output := set.String("output", "", "Create this file with private permissions instead of printing")
-	baseURL := set.String("base-url", "", "Application URL reachable from the Playwright container")
-	if err := parse(set, args); err != nil {
-		return err
-	}
-	if len(services) == 0 {
-		return errors.New("select services with --service before exporting connection settings")
-	}
-	project, err := stack.Open(dir)
-	if err != nil {
-		return err
-	}
-	values, err := project.Environment()
-	if err != nil {
-		return err
-	}
-	if *baseURL != "" {
-		parsed, err := url.Parse(*baseURL)
-		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
-			return errors.New("--base-url must be an HTTP(S) URL without credentials")
-		}
-	}
-	env := map[string]string{}
-	for _, value := range services {
-		prefix, name, prefixed := strings.Cut(value, "=")
-		if !prefixed {
-			name, prefix = prefix, ""
-		} else if !envPrefix.MatchString(prefix) {
-			return fmt.Errorf("invalid environment prefix %q; use uppercase letters, digits and underscores", prefix)
-		} else {
-			prefix += "_"
-		}
-		settings, err := project.Plan.ConnectionEnv(name, values)
-		if err != nil {
-			return err
-		}
-		if _, found := settings["PLAYWRIGHT_BASE_URL"]; found && *baseURL != "" {
-			settings["PLAYWRIGHT_BASE_URL"] = *baseURL
-		}
-		for _, key := range slices.Sorted(maps.Keys(settings)) {
-			if _, exists := env[prefix+key]; exists {
-				return fmt.Errorf("connection key %s is shared by multiple selections; add PREFIX= to one --service", prefix+key)
-			}
-			env[prefix+key] = settings[key]
-		}
-	}
-	data := stack.Dotenv(env)
-	if *output != "" {
-		return stack.WriteConnectionFile(*output, data)
-	}
-	_, err = os.Stdout.Write(data)
-	return err
-}
-
 func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args []string) error {
 	set := flags(action, action+" [OPTIONS]")
 	var wait int
-	var noBuild bool
+	var noBuild, noEnv bool
+	var tag string
+	if action == "release" {
+		set.StringVar(&tag, "tag", "", "Tag for the portable release")
+		set.BoolVar(&noEnv, "no-env", false, "Leave environment values and manual TLS files out of the release")
+	}
 	if action == "up" {
 		set.IntVar(&wait, "wait-timeout", 180, "Maximum seconds to wait for services")
 		set.BoolVar(&noBuild, "no-build", false, "Use existing locally built provider images")
+	}
+	if action == "logs" {
+		set.Bool("follow", false, "Stream new log lines")
+		set.Int("tail", 0, "Show the last N lines per service")
 	}
 	if action != "logs" {
 		if err := parse(set, args); err != nil {
@@ -357,29 +285,54 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		}
 	}
 	if action == "logs" && len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(term.Output, "Usage: ship-stack logs [--follow] [--tail N] [SERVICE...]")
+		commandHelp(term, set, "logs [--follow] [--tail N] [SERVICE...]")
 		return nil
 	}
 	project, err := stack.Open(dir)
 	if err != nil {
+		if action == "check" || action == "doctor" {
+			title := "Configuration check"
+			if action == "doctor" {
+				title = "Doctor"
+			}
+			term.Banner("Ship Stack  /  "+title, "")
+			printChecks(term, [][]string{{"ship.json profile", "Error", singleLine(err.Error())}})
+			return failure(title)
+		}
 		return err
 	}
 	docker := stack.Docker{Dir: dir, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 	switch action {
-	case "generate":
-		if err := project.Save(&project.Config); err != nil {
-			return err
-		}
-		term.Status("Generated files are up to date")
 	case "check":
-		if err := project.ValidateGenerated(); err != nil {
+		return check(ctx, term, project, docker)
+	case "doctor":
+		return doctor(ctx, term, project, docker)
+	case "build":
+		term.Banner("Ship Stack  /  Build", project.Config.Name)
+		images, err := project.BuildProduction(ctx, docker)
+		if err != nil {
 			return err
 		}
-		if err := docker.Compose(ctx, "config", "--quiet"); err != nil {
+		if len(images) == 0 {
+			term.Hint("This stack uses registry images.")
+			return nil
+		}
+		rows := [][]string{}
+		for _, image := range images {
+			rows = append(rows, []string{image, "Built"})
+		}
+		term.Table([]string{"Image", "Result"}, rows)
+	case "release":
+		term.Banner("Ship Stack  /  Release", project.Config.Name)
+		path, err := project.Release(ctx, docker, tag, version, noEnv)
+		if err != nil {
 			return err
 		}
-		term.Status("Generated files and Docker Compose configuration passed")
+		term.Status("Release ready")
+		term.Table([]string{"Tag", "Folder"}, [][]string{{tag, path}})
+		term.Hint("Follow the README in the release folder to deploy with Docker.")
 	case "up":
+		term.Banner("Ship Stack  /  Start", project.Config.Name)
 		if wait < 1 {
 			return errors.New("--wait-timeout must be at least 1 second")
 		}
@@ -407,14 +360,20 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		if err := docker.Compose(ctx, options...); err != nil {
 			return err
 		}
-		term.Heading("Ship Stack · " + project.Config.Name)
 		term.Status("Shared services are running")
 		printSummary(term, project.Config)
 	case "down":
-		return docker.Compose(ctx, "down", "--remove-orphans")
+		term.Banner("Ship Stack  /  Stop", project.Config.Name)
+		if err := docker.Compose(ctx, "down", "--remove-orphans"); err != nil {
+			return err
+		}
+		term.Status("Stopped. The shared network and data volumes are available.")
 	case "ps":
-		return docker.Compose(ctx, "ps")
+		term.Banner("Ship Stack  /  Services", project.Config.Name)
+		_, err := showContainers(ctx, term, docker)
+		return err
 	case "logs":
+		term.Banner("Ship Stack  /  Logs", project.Config.Name)
 		return docker.Compose(ctx, append([]string{"logs"}, args...)...)
 	default:
 		return fmt.Errorf("unknown lifecycle command %q", action)

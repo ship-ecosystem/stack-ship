@@ -25,6 +25,11 @@ type Project struct {
 }
 
 func Open(dir string) (*Project, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".ship-stack.lock")); err == nil {
+		return nil, errors.New("Ship Stack setup is already writing this project")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	config, err := Load(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%s is missing; run ship-stack init in %s", ConfigFile, dir)
@@ -44,13 +49,24 @@ func Prepare(dir string, config Config) (*Project, error) {
 }
 
 func (p *Project) GeneratedFiles() []string {
-	files := []string{ConfigFile, ComposeFile, EnvFile, EnvFile + ".example", ".gitignore"}
+	files := []string{ConfigFile, StackFile, ComposeFile, EnvFile, EnvFile + ".example", ProductionEnv, ConnectionsDir + "/", ".gitignore"}
 	return append(files, slices.Sorted(maps.Keys(p.Plan.Assets))...)
 }
 
-// Save publishes the complete plan. Re-running generate repairs an interrupted
+// Save publishes the complete plan. Re-running init repairs an interrupted
 // write; every individual file is atomically replaced on the same filesystem.
 func (p *Project) Save(previous *Config) error {
+	_, err := p.SaveWithReport(previous)
+	return err
+}
+
+func (p *Project) SaveWithReport(previous *Config) ([]EnvReport, error) {
+	var report []EnvReport
+	err := p.save(previous, &report)
+	return report, err
+}
+
+func (p *Project) save(previous *Config, report *[]EnvReport) error {
 	lock := filepath.Join(p.Dir, ".ship-stack.lock")
 	if err := os.Mkdir(lock, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -78,54 +94,46 @@ func (p *Project) Save(previous *Config) error {
 		}
 	}
 
-	env, err := optionalFile(filepath.Join(p.Dir, EnvFile))
-	if err != nil {
+	if err := ensureDir(p.Dir, filepath.Join(p.Dir, filepath.FromSlash(ConnectionsDir))); err != nil {
 		return err
 	}
-	values, err := parseEnv(env)
+	updates, err := p.prepareEnvironments(previous)
 	if err != nil {
 		return err
-	}
-	example := []byte("# Ship Stack settings. Keep credentials in .env.\n")
-	for _, key := range slices.Sorted(maps.Keys(p.Plan.Settings)) {
-		setting := p.Plan.Settings[key]
-		if setting.Secret {
-			example = append(example, []byte(key+"=\n")...)
-			if values[key] == "" {
-				value, err := secret(key)
-				if err != nil {
-					return err
-				}
-				env = appendLine(env, key+"="+value)
-			}
-		} else {
-			example = append(example, []byte("# "+key+"="+setting.Default+"\n")...)
-		}
 	}
 
 	ignore, err := optionalFile(filepath.Join(p.Dir, ".gitignore"))
 	if err != nil {
 		return err
 	}
-	if !bytes.Contains(ignore, []byte("# Ship Stack private files\n")) {
-		ignore = appendLine(ignore, "# Ship Stack private files\n/.env\n/.ship-stack.lock/\n/ship-connections*.env\n/certs/")
+	for _, pattern := range []string{"/.env", "/.env.production", "/.ship-stack/", "/.ship-stack.lock/", "/ship-connections*.env", "/certs/", "/dist/ship/"} {
+		if !slices.Contains(strings.Split(string(ignore), "\n"), pattern) {
+			ignore = appendLine(ignore, pattern)
+		}
 	}
-	config, err := json.MarshalIndent(p.Config, "", "  ")
+	main, side := p.Config.documents()
+	config, err := json.MarshalIndent(main, "", "  ")
 	if err != nil {
 		return err
 	}
-	for _, file := range []struct {
-		path string
-		data []byte
-		mode fs.FileMode
-	}{
-		{".gitignore", ignore, 0o644},
-		{EnvFile, env, 0o600},
-		{EnvFile + ".example", example, 0o644},
-	} {
-		if err := p.write(file.path, file.data, file.mode); err != nil {
-			return err
+	if err := p.write(".gitignore", ignore, 0o644); err != nil {
+		return err
+	}
+	for _, update := range updates {
+		if update.remove {
+			if err := os.Remove(filepath.Join(p.Dir, filepath.FromSlash(update.file))); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else {
+			mode := fs.FileMode(0o600)
+			if update.file == EnvFile+".example" {
+				mode = 0o644
+			}
+			if err := p.write(update.file, update.data, mode); err != nil {
+				return err
+			}
 		}
+		*report = append(*report, update.report())
 	}
 	for _, path := range slices.Sorted(maps.Keys(p.Plan.Assets)) {
 		if err := p.write(path, p.Plan.Assets[path], 0o644); err != nil {
@@ -135,7 +143,14 @@ func (p *Project) Save(previous *Config) error {
 	if err := p.write(ComposeFile, p.Plan.Compose, 0o644); err != nil {
 		return err
 	}
-	return p.write(ConfigFile, append(config, '\n'), 0o644)
+	if err := p.write(ConfigFile, append(config, '\n'), 0o644); err != nil {
+		return err
+	}
+	extra, err := json.MarshalIndent(side, "", "  ")
+	if err != nil {
+		return err
+	}
+	return p.write(StackFile, append(extra, '\n'), 0o644)
 }
 
 func sameConfig(a, b Config) bool {
@@ -190,7 +205,7 @@ func (p *Project) Environment() (map[string]string, error) {
 	return values, nil
 }
 
-func (p *Project) ValidateGenerated() error {
+func (p *Project) validateFiles() error {
 	files := maps.Clone(p.Plan.Assets)
 	files[ComposeFile] = p.Plan.Compose
 	for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -199,8 +214,15 @@ func (p *Project) ValidateGenerated() error {
 			return err
 		}
 		if !bytes.Equal(file, files[name]) {
-			return fmt.Errorf("%s is missing or out of date; run ship-stack generate", name)
+			return fmt.Errorf("%s is missing or out of date; rerun ship-stack init --no-interaction", name)
 		}
+	}
+	return nil
+}
+
+func (p *Project) ValidateGenerated() error {
+	if err := p.validateFiles(); err != nil {
+		return err
 	}
 	values, err := p.Environment()
 	if err != nil {
@@ -208,7 +230,7 @@ func (p *Project) ValidateGenerated() error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.Plan.Settings)) {
 		if p.Plan.Settings[key].Secret && values[key] == "" {
-			return fmt.Errorf("set %s in .env or run ship-stack generate", key)
+			return fmt.Errorf("set %s in .env or rerun ship-stack init --no-interaction", key)
 		}
 	}
 	for _, route := range p.Config.Routes {
@@ -288,20 +310,6 @@ func writeAtomic(dir, target string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	return os.Rename(file.Name(), target)
-}
-
-// WriteConnectionFile uses exclusive creation to preserve existing app settings.
-func WriteConnectionFile(path string, contents []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(contents); err != nil {
-		file.Close()
-		os.Remove(path)
-		return err
-	}
-	return file.Close()
 }
 
 func Dotenv(values map[string]string) []byte {

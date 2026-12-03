@@ -30,6 +30,14 @@ var Groups = []Group{
 type Profile struct {
 	Compose     map[string]any    `json:"compose"`
 	Environment map[string]string `json:"environment"`
+	HTTP        []Endpoint        `json:"http"`
+}
+
+type Endpoint struct {
+	Port       int
+	Role       string
+	Health     *string
+	URLSetting string
 }
 
 type Provider struct {

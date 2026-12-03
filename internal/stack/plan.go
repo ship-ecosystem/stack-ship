@@ -3,7 +3,9 @@ package stack
 import (
 	"bytes"
 	"crypto/rand"
+	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -15,6 +17,9 @@ import (
 	"github.com/ship-ecosystem/ship-stack/internal/catalog"
 	"go.yaml.in/yaml/v3"
 )
+
+//go:embed schema/*.json
+var schemas embed.FS
 
 type Plan struct {
 	Compose     []byte
@@ -32,12 +37,22 @@ var reference = regexp.MustCompile(`\$\{SHIPSEED_([A-Z0-9_]+):([?-])([^}]*)\}`)
 var settingRef = regexp.MustCompile(`\$\{(STACK_[A-Z0-9_]+):[?-][^}]*\}`)
 
 func Build(config Config) (*Plan, error) {
+	if len(config.Services) == 0 && len(config.Routes) == 0 {
+		return nil, errors.New("select at least one service or proxy route")
+	}
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 	plan := &Plan{
 		Assets: map[string][]byte{}, Settings: map[string]Setting{},
 		Connections: map[string]map[string]string{},
+	}
+	for _, name := range []string{"ship.schema.json", "ship-release.schema.json"} {
+		data, err := schemas.ReadFile("schema/" + name)
+		if err != nil {
+			return nil, err
+		}
+		plan.Assets[AssetsDir+"/schema/"+name] = data
 	}
 	services := map[string]map[string]any{}
 	volumes := map[string]map[string]any{}
