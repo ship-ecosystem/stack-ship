@@ -61,10 +61,29 @@ for proxy in caddy nginx traefik; do
 	stack_cli init --no-interaction --name "$network" --network "$network" \
 		--service postgres --service reporting=postgres --service redis --service seaweedfs --service garage --proxy "$proxy" \
 		--http-port "$port" --route api.localhost=sample-api:80
+	case "$proxy" in
+		caddy) printf 'header X-Ship-Smoke caddy\n' > "$stack/Caddyfile.override" ;;
+		nginx) printf 'add_header X-Ship-Smoke nginx always;\n' > "$stack/nginx.conf.override" ;;
+		traefik)
+			cat > "$stack/routes.yml.override" <<'YAML'
+http:
+  middlewares:
+    smoke-headers:
+      headers:
+        customResponseHeaders:
+          X-Ship-Smoke: traefik
+  routers:
+    route-1:
+      middlewares: [smoke-headers]
+YAML
+			;;
+	esac
 	stack_cli check
 	stack_cli up --wait-timeout 240
 	app_compose up --detach
 	verify_route
+	curl -fsS -D - -o /dev/null -H 'Host: api.localhost' "http://127.0.0.1:$port/" |
+		tr -d '\r' | grep -ix "x-ship-smoke: $proxy"
 done
 
 compose() {
@@ -91,4 +110,4 @@ fi
 stack_cli down
 docker network inspect "$network" >/dev/null
 docker volume inspect "${network}_postgres_data" "${network}_postgres-reporting_data" >/dev/null
-printf '%s\n' "Shared network, persistent volumes, all three proxies and provider health passed."
+printf '%s\n' "Shared network, persistent volumes, all three proxy overrides and provider health passed."

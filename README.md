@@ -97,7 +97,33 @@ For example, to put an existing app service called `api-web` behind NGINX with a
 
 Replace `api.example.com` with your public hostname. Certificate issuance continues after the containers start. NGINX starts serving HTTPS for the hostname when Certbot publishes the certificate and picks up renewals automatically. Keep the generated ACME volumes across deployments to retain issued certificates and renewal state. With Caddy and Traefik, check `./ship logs --follow ship-proxy`.
 
-Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. The generated files are under `docker/ship-stack/proxy/`. Set any provider-specific changes through the Compose override and mount your own config if needed.
+Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. Ship Stack writes the base proxy configuration under `docker/ship-stack/proxy/`.
+
+### Customize the proxy
+
+Create the override for your selected provider alongside `ship.json`. `./ship check` validates the merged configuration with the proxy in an isolated Docker container. `./ship up` applies the merged files from `.ship-stack/proxy/`, and `./ship build` and `./ship release` embed the same configuration in the production proxy image. You can edit or remove an override and run `./ship up` again. The override files are yours to maintain and are preserved by `init`.
+
+| File | Scope |
+| --- | --- |
+| `Caddyfile.override` | Caddyfile directives inside each generated site block |
+| `nginx.conf.override` | NGINX directives inside each generated proxy `server` block |
+| `traefik.yml.override` | Traefik static YAML settings such as `log` and `accessLog` |
+| `routes.yml.override` | Traefik dynamic YAML settings such as routers, middleware, and TLS options |
+
+For Caddy, put `header X-Content-Type-Options nosniff` in `Caddyfile.override`. For NGINX, put `add_header X-Content-Type-Options nosniff always;` in `nginx.conf.override`. The fragments go inside the generated blocks, so enter the directives directly. Traefik merges YAML mappings recursively and replaces lists. The generated file provider and the `web` and `websecure` listener addresses stay in place.
+
+For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship-stack/proxy/routes.yml`. Ship Stack numbers routes in hostname order.
+
+```yaml
+http:
+  middlewares:
+    security-headers:
+      headers:
+        contentTypeNosniff: true
+  routers:
+    route-1:
+      middlewares: [security-headers]
+```
 
 ## Stack files and commands
 
