@@ -315,8 +315,15 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 	if err != nil || !bytes.Contains(settings, []byte("STACK_POSTGRES_DB_PASSWORD=local-override\n")) {
 		t.Fatal("production settings did not seed the current credential", err)
 	}
-	settings = bytes.ReplaceAll(settings, []byte("local-override"), []byte("production-override"))
+	settings = bytes.Replace(settings, []byte("local-override"), []byte("production-override"), 1)
 	if err := os.WriteFile(filepath.Join(dir, ProductionEnv), settings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyDir := filepath.Join(dir, ".ship-stack", "connections")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "reporting.env"), []byte(legacyConnectionHeader+"DB_HOST=reporting\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	next, err := Load(dir)
@@ -334,10 +341,11 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 	}
 	wanted := map[string]string{
 		".env:APP_CUSTOM": "Kept",
-		".env.production:STACK_POSTGRES_DB_PASSWORD":            "Kept",
-		".env.example:STACK_REPORTING_DB_PASSWORD":              "Removed",
-		ConnectionsDir + "/postgres.production.env:DB_PASSWORD": "Updated",
-		ConnectionsDir + "/reporting.env:DB_HOST":               "Removed",
+		".env.production:STACK_POSTGRES_DB_PASSWORD":        "Kept",
+		".env.example:STACK_REPORTING_DB_PASSWORD":          "Removed",
+		".env.production:CONNECT_POSTGRES_DB_PASSWORD":      "Updated",
+		".env:CONNECT_REPORTING_DB_HOST":                    "Removed",
+		".env.production.example:CONNECT_REPORTING_DB_HOST": "Removed",
 	}
 	for _, file := range reports {
 		for _, change := range file.Changes {
@@ -353,8 +361,8 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 	if len(wanted) > 0 {
 		t.Fatalf("missing environment changes: %v", wanted)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ConnectionsDir, "reporting.env")); !os.IsNotExist(err) {
-		t.Fatal("stale generated connection file still present", err)
+	if _, err := os.Stat(filepath.Join(dir, ".ship-stack", "connections")); !os.IsNotExist(err) {
+		t.Fatal("a per-service environment folder exists", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, EnvFile))
 	if err != nil || !bytes.HasPrefix(data, env) {
@@ -381,11 +389,13 @@ func TestProductionProxyBuildEmbedsConfigsWithoutCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(build.dir)
-	if len(build.images) != 2 {
-		t.Fatalf("expected proxy and ACME helper images, got %v", build.images)
+	for _, name := range []string{ProxyName, acmeService} {
+		if !slices.Contains(build.images, config.Name+"-"+name+":test") {
+			t.Fatalf("missing portable image for %s in %v", name, build.images)
+		}
 	}
 	for name, target := range map[string]string{ProxyName: "default.conf /etc/nginx/conf.d/default.conf", acmeService: "certbot.sh /opt/ship-stack/certbot.sh"} {
-		file, err := os.ReadFile(filepath.Join(build.dir, AssetsDir, "proxy", "Dockerfile."+name))
+		file, err := os.ReadFile(filepath.Join(build.dir, AssetsDir, "proxy", "Dockerfile.release-"+name))
 		if err != nil || !bytes.Contains(file, []byte("COPY "+target)) {
 			t.Fatal("missing portable proxy image file", err)
 		}
@@ -398,5 +408,92 @@ func TestProductionProxyBuildEmbedsConfigsWithoutCredentials(t *testing.T) {
 	}
 	if !slices.Contains(build.settings.Required, "STACK_REDIS_REDIS_PASSWORD") {
 		t.Fatal("required runtime setting omitted from release plan")
+	}
+}
+
+func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
+	dir := t.TempDir()
+	config := ForDirectory(dir)
+	config.Services["objects"] = "garage"
+	project, err := Prepare(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := "STACK_OBJECTS_GARAGE_RPC_SECRET=Sh9_" + strings.Repeat("1", 48) + "\n" +
+		"STACK_OBJECTS_AWS_ACCESS_KEY_ID=AK" + strings.Repeat("1", 18) + "\n" +
+		"STACK_OBJECTS_AWS_SECRET_ACCESS_KEY=Sh9_" + strings.Repeat("2", 48) + "\n"
+	prodOverride := strings.Repeat("b", 64)
+	for key, value := range map[string]string{EnvFile: dev, ProductionEnv: "STACK_OBJECTS_GARAGE_RPC_SECRET=" + prodOverride + "\n"} {
+		if err := os.WriteFile(filepath.Join(dir, key), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := project.Save(nil); err != nil {
+		t.Fatal(err)
+	}
+	values, err := project.Environment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"STACK_OBJECTS_GARAGE_RPC_SECRET", "STACK_OBJECTS_AWS_ACCESS_KEY_ID", "STACK_OBJECTS_AWS_SECRET_ACCESS_KEY"} {
+		setting := project.Plan.Settings[key]
+		if err := setting.validate(key, values[key]); err != nil {
+			t.Fatal(err)
+		}
+		if setting.invalidLegacy(values[key]) {
+			t.Errorf("%s retained an invalid generated value", key)
+		}
+	}
+	if values["STACK_OBJECTS_AWS_ACCESS_KEY_ID"] != "AK"+strings.Repeat("1", 18) ||
+		values["STACK_OBJECTS_AWS_SECRET_ACCESS_KEY"] != "Sh9_"+strings.Repeat("2", 48) {
+		t.Fatal("upgrading Garage changed an existing S3 key pair")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ProductionEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod, err := parseEnv(data)
+	if err != nil || prod["STACK_OBJECTS_GARAGE_RPC_SECRET"] != prodOverride {
+		t.Fatalf("valid production override was changed: %v", err)
+	}
+	if got := values["CONNECT_OBJECTS_AWS_ACCESS_KEY_ID"]; got != values["STACK_OBJECTS_AWS_ACCESS_KEY_ID"] {
+		t.Error("connection setting does not match the migrated credential")
+	}
+}
+
+func TestLauncherUsesItsOwnProjectAndPreservesOtherLaunchers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this test exercises the POSIX project launcher")
+	}
+	t.Setenv("SHIP_STACK_BIN", "")
+	dir := filepath.Join(t.TempDir(), "client's shared stack")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(t.TempDir(), "launcher test's binary")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" \"$3\"\n"
+	if err := os.WriteFile(binary, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteLauncher(dir, binary); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(filepath.Join(dir, LauncherFile), "check")
+	command.Dir = t.TempDir()
+	out, err := command.Output()
+	expected, resolveErr := filepath.EvalSymlinks(dir)
+	if err != nil || resolveErr != nil || string(out) != "--project-directory\n"+expected+"\ncheck\n" {
+		t.Fatalf("launcher did not pass its own project folder: %q, %v", out, err)
+	}
+	userFile := []byte("#!/bin/sh\necho user launcher\n")
+	if err := os.WriteFile(filepath.Join(dir, LauncherFile), userFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteLauncher(dir, binary); err == nil {
+		t.Fatal("expected the existing launcher to be protected")
+	}
+	current, err := os.ReadFile(filepath.Join(dir, LauncherFile))
+	if err != nil || !bytes.Equal(current, userFile) {
+		t.Fatal("user-managed launcher changed", err)
 	}
 }

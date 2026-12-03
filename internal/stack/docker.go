@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 type Docker struct {
@@ -17,6 +18,7 @@ type Docker struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	IgnoreEnv      []string
+	Progress       func(string, func(io.Writer) error) error
 }
 
 func (d Docker) composeArgs(args ...string) ([]string, error) {
@@ -35,6 +37,26 @@ func (d Docker) Compose(ctx context.Context, args ...string) error {
 		return err
 	}
 	return d.run(ctx, command...)
+}
+
+func (d Docker) ComposeBuild(ctx context.Context) error {
+	args, err := d.composeArgs("build", "--pull")
+	if err != nil {
+		return err
+	}
+	return d.build(ctx, args...)
+}
+
+func (d Docker) build(ctx context.Context, args ...string) error {
+	args = slices.Insert(args, 1, "--progress", "plain")
+	args = append(args, "--build-arg", "SHIP_IMAGE_PATCH_DATE="+time.Now().UTC().Format(time.DateOnly))
+	if d.Progress == nil {
+		return d.run(ctx, args...)
+	}
+	return d.Progress("Building images", func(log io.Writer) error {
+		d.Stdout, d.Stderr = log, log
+		return d.run(ctx, args...)
+	})
 }
 
 func (d Docker) ComposeCapture(ctx context.Context, args ...string) ([]byte, error) {

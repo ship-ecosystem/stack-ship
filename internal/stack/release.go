@@ -128,6 +128,11 @@ func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
 	if len(missing) > 0 {
 		return nil, releaseEnv{}, fmt.Errorf("set %s in %s or rerun ship-stack init", strings.Join(missing, ", "), ProductionEnv)
 	}
+	for _, key := range sortedKeys(p.Plan.Settings) {
+		if err := p.Plan.Settings[key].validate(key, values[key]); err != nil {
+			return nil, releaseEnv{}, fmt.Errorf("%s: %w", ProductionEnv, err)
+		}
+	}
 	return data, settings, nil
 }
 
@@ -191,9 +196,18 @@ func (p *Project) production(tag string) (*production, error) {
 func portableProxy(dir, name string, service map[string]any) error {
 	mounts, _ := service["volumes"].([]any)
 	kept := []any{}
-	original, _ := service["image"].(string)
 	var dockerfile strings.Builder
-	fmt.Fprintf(&dockerfile, "FROM %s\n", original)
+	context := AssetsDir + "/proxy"
+	if patch, ok := service["build"].(map[string]any); ok {
+		source := filepath.Join(dir, filepath.FromSlash(context), patch["dockerfile"].(string))
+		body, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		dockerfile.Write(body)
+	} else {
+		fmt.Fprintf(&dockerfile, "FROM %s\n", service["image"].(string))
+	}
 	for _, mount := range mounts {
 		text := mount.(string)
 		source, target, _ := strings.Cut(text, ":")
@@ -205,8 +219,7 @@ func portableProxy(dir, name string, service map[string]any) error {
 		fmt.Fprintf(&dockerfile, "COPY %s %s\n", filepath.Base(source), target)
 	}
 	service["volumes"] = kept
-	file := "Dockerfile." + name
-	context := AssetsDir + "/proxy"
+	file := "Dockerfile.release-" + name
 	service["build"] = map[string]any{"context": "./" + context, "dockerfile": file}
 	return writeReleaseFile(dir, context+"/"+file, []byte(dockerfile.String()), 0o644)
 }
@@ -218,7 +231,7 @@ func (b *production) run(ctx context.Context, docker Docker) error {
 	docker.Dir = b.dir
 	// The production file is the source of truth even when the local stack is running.
 	docker.IgnoreEnv = b.settings.Referenced
-	return docker.run(ctx, "compose", "--env-file", EnvFile, "-f", "docker-compose.yml", "build")
+	return docker.build(ctx, "compose", "--env-file", EnvFile, "-f", "docker-compose.yml", "build", "--pull")
 }
 
 func releaseSettings(compose []byte, values map[string]string) releaseEnv {

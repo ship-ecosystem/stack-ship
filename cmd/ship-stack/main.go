@@ -91,6 +91,12 @@ func run(ctx context.Context, args []string) error {
 	switch command {
 	case "init":
 		return initialize(ctx, dir, args)
+	case "launcher":
+		set := flags(command, "launcher")
+		if err := parse(set, args); err != nil {
+			return err
+		}
+		return publishLauncher(term, dir)
 	case "services":
 		set := flags(command, "services")
 		if err := parse(set, args); err != nil {
@@ -215,6 +221,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	}
 	term.Banner("Ship Stack  /  Setup complete", config.Name)
 	term.Status("Configuration and Docker files saved")
+	if err := publishLauncher(term, dir); err != nil {
+		term.Hint(err.Error())
+	}
 	printSummary(term, config)
 	printEnvironments(term, reports)
 	printNext(term, config)
@@ -301,7 +310,7 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		}
 		return err
 	}
-	docker := stack.Docker{Dir: dir, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+	docker := stack.Docker{Dir: dir, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Progress: term.BuildProgress}
 	switch action {
 	case "check":
 		return check(ctx, term, project, docker)
@@ -351,12 +360,12 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		} else {
 			term.Status("Using network " + project.Config.Network)
 		}
-		options := []string{"up", "--detach", "--wait", "--wait-timeout", fmt.Sprint(wait), "--remove-orphans"}
-		if noBuild {
-			options = append(options, "--no-build")
-		} else {
-			options = append(options, "--build")
+		if !noBuild {
+			if err := docker.ComposeBuild(ctx); err != nil {
+				return err
+			}
 		}
+		options := []string{"up", "--detach", "--wait", "--wait-timeout", fmt.Sprint(wait), "--remove-orphans", "--no-build"}
 		if err := docker.Compose(ctx, options...); err != nil {
 			return err
 		}
@@ -378,5 +387,17 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 	default:
 		return fmt.Errorf("unknown lifecycle command %q", action)
 	}
+	return nil
+}
+
+func publishLauncher(term *ui.Terminal, dir string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := stack.WriteLauncher(dir, executable); err != nil {
+		return err
+	}
+	term.Status("Project launcher ready at ./ship")
 	return nil
 }

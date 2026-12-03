@@ -31,6 +31,7 @@ type Plan struct {
 type Setting struct {
 	Default string
 	Secret  bool
+	format  string
 }
 
 var reference = regexp.MustCompile(`\$\{SHIPSEED_([A-Z0-9_]+):([?-])([^}]*)\}`)
@@ -278,6 +279,19 @@ func (p *Plan) substitute(name, key, value string) string {
 		setting := Setting{Default: fallback, Secret: operator == "?" || field == "AWS_ACCESS_KEY_ID"}
 		if setting.Secret {
 			setting.Default = ""
+			if field == "AWS_ACCESS_KEY_ID" {
+				setting.format = "s3-id"
+			}
+			if key == "garage" {
+				switch field {
+				case "AWS_ACCESS_KEY_ID":
+					setting.format = "garage-id"
+				case "GARAGE_RPC_SECRET":
+					setting.format = "garage-rpc"
+				case "AWS_SECRET_ACCESS_KEY":
+					setting.format = "garage-s3-secret"
+				}
+			}
 		}
 		p.Settings[variable] = setting
 		if setting.Secret {
@@ -287,17 +301,51 @@ func (p *Plan) substitute(name, key, value string) string {
 	})
 }
 
-func secret(setting string) (string, error) {
-	data := make([]byte, 24)
+func (s Setting) generate() (string, error) {
+	data := make([]byte, 32)
 	if _, err := rand.Read(data); err != nil {
 		return "", err
 	}
-	if strings.HasSuffix(setting, "_AWS_ACCESS_KEY_ID") {
+	switch s.format {
+	case "s3-id":
 		return "AK" + hex.EncodeToString(data[:9]), nil
+	case "garage-id":
+		return "GK" + hex.EncodeToString(data[:12]), nil
+	case "garage-rpc", "garage-s3-secret":
+		return hex.EncodeToString(data), nil
+	default:
+		// The prefix meets SQL Server's complexity policy and remains URL-safe.
+		return "Sh9_" + hex.EncodeToString(data[:24]), nil
 	}
-	// The leading characters also meet SQL Server's complexity policy.
-	// Keep generated values URL-safe for connection URLs and shell-free exports.
-	return "Sh9_" + hex.EncodeToString(data), nil
+}
+
+var (
+	legacySecret   = regexp.MustCompile(`^Sh9_[0-9a-f]{48}$`)
+	garageID       = regexp.MustCompile(`^[A-Za-z0-9_.-]{8,}$`)
+	garageS3Secret = regexp.MustCompile(`^[!-~]{16,}$`)
+	garageRPC      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+)
+
+func (s Setting) invalidLegacy(value string) bool {
+	return s.format == "garage-rpc" && legacySecret.MatchString(value)
+}
+
+func (s Setting) validate(key, value string) error {
+	switch s.format {
+	case "garage-id":
+		if !garageID.MatchString(value) {
+			return fmt.Errorf("%s must contain at least eight Garage-compatible letters, numbers, dots, underscores, or hyphens", key)
+		}
+	case "garage-s3-secret":
+		if !garageS3Secret.MatchString(value) {
+			return fmt.Errorf("%s must contain at least 16 printable ASCII characters without spaces", key)
+		}
+	case "garage-rpc":
+		if !garageRPC.MatchString(value) {
+			return fmt.Errorf("%s must be a 32-byte hexadecimal Garage RPC secret", key)
+		}
+	}
+	return nil
 }
 
 func (p *Plan) ConnectionEnv(name string, values map[string]string) (map[string]string, error) {

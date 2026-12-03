@@ -20,7 +20,7 @@ func help(term *ui.Terminal) {
 		title string
 		rows  [][]string
 	}{
-		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate definitions, generated files, and environment settings"}, {"doctor", "Diagnose Docker, network, and container health"}}},
+		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"launcher", "Create the project-local ./ship launcher"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate definitions, generated files, and environment settings"}, {"doctor", "Diagnose Docker, network, and container health"}}},
 		{"Run", [][]string{{"up", "Start the shared stack and wait for services"}, {"down", "Stop the stack and keep its network and data"}, {"ps", "Show running and stopped services"}, {"logs", "View logs from the stack or a single service"}}},
 		{"Deliver", [][]string{{"build", "Build the production images locally"}, {"release", "Export a portable release with pinned images and a Ship manifest"}}},
 		{"Global options", [][]string{{"--project-directory DIR", "Select the stack folder"}, {"--version", "Show the installed version"}, {"--help", "Show this guide"}}},
@@ -89,11 +89,7 @@ func shownSetting(key, value string) string {
 func printEnvironments(term *ui.Terminal, reports []stack.EnvReport) {
 	term.Section("Environment settings")
 	for _, report := range reports {
-		title := report.File
-		if report.Removed {
-			title += "  ·  removed"
-		}
-		term.Subheading(title)
+		term.Subheading(report.File)
 		if len(report.Changes) == 0 {
 			term.Hint("No settings in this file.")
 			continue
@@ -128,10 +124,10 @@ func stateColor(value string) string {
 
 func printNext(term *ui.Terminal, config stack.Config) {
 	term.Section("Next steps")
-	term.Hint("ship-stack up  ·  Start services and create or adopt " + config.Network)
+	term.Hint("./ship up  ·  Start services and create or adopt " + config.Network)
 	if len(config.Services) > 0 {
 		term.Hint("Set externalNetwork to " + config.Network + " in each app's ship.json.")
-		term.Hint("Copy the relevant settings from " + stack.ConnectionsDir + "/ into the app's environment.")
+		term.Hint("Find each app's connection values under CONNECT_<SERVICE>_ in .env or .env.production.")
 	}
 	var manual, automatic bool
 	for _, route := range config.Routes {
@@ -144,7 +140,7 @@ func printNext(term *ui.Terminal, config stack.Config) {
 	if automatic {
 		term.Hint("Point each public hostname at this host and make ports 80 and 443 reachable.")
 	}
-	term.Hint("ship-stack release --tag 1.0.0  ·  Package a deployment using .env.production.")
+	term.Hint("./ship release --tag 1.0.0  ·  Package a deployment using .env.production.")
 }
 
 func failure(label string) error { return fmt.Errorf("%s found issues", label) }

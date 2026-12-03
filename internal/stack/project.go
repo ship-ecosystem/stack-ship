@@ -49,7 +49,7 @@ func Prepare(dir string, config Config) (*Project, error) {
 }
 
 func (p *Project) GeneratedFiles() []string {
-	files := []string{ConfigFile, StackFile, ComposeFile, EnvFile, EnvFile + ".example", ProductionEnv, ConnectionsDir + "/", ".gitignore"}
+	files := []string{ConfigFile, StackFile, LauncherFile, ComposeFile, EnvFile, EnvFile + ".example", ProductionEnv, ProductionEnv + ".example", ".gitignore"}
 	return append(files, slices.Sorted(maps.Keys(p.Plan.Assets))...)
 }
 
@@ -94,9 +94,6 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 		}
 	}
 
-	if err := ensureDir(p.Dir, filepath.Join(p.Dir, filepath.FromSlash(ConnectionsDir))); err != nil {
-		return err
-	}
 	updates, err := p.prepareEnvironments(previous)
 	if err != nil {
 		return err
@@ -120,18 +117,12 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 		return err
 	}
 	for _, update := range updates {
-		if update.remove {
-			if err := os.Remove(filepath.Join(p.Dir, filepath.FromSlash(update.file))); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		} else {
-			mode := fs.FileMode(0o600)
-			if update.file == EnvFile+".example" {
-				mode = 0o644
-			}
-			if err := p.write(update.file, update.data, mode); err != nil {
-				return err
-			}
+		mode := fs.FileMode(0o600)
+		if strings.HasSuffix(update.file, ".example") {
+			mode = 0o644
+		}
+		if err := p.write(update.file, update.data, mode); err != nil {
+			return err
 		}
 		*report = append(*report, update.report())
 	}
@@ -150,7 +141,10 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 	if err != nil {
 		return err
 	}
-	return p.write(StackFile, append(extra, '\n'), 0o644)
+	if err := p.write(StackFile, append(extra, '\n'), 0o644); err != nil {
+		return err
+	}
+	return cleanLegacyConnections(p.Dir)
 }
 
 func sameConfig(a, b Config) bool {
@@ -229,8 +223,12 @@ func (p *Project) ValidateGenerated() error {
 		return err
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.Plan.Settings)) {
-		if p.Plan.Settings[key].Secret && values[key] == "" {
+		setting := p.Plan.Settings[key]
+		if setting.Secret && values[key] == "" {
 			return fmt.Errorf("set %s in .env or rerun ship-stack init --no-interaction", key)
+		}
+		if err := setting.validate(key, values[key]); err != nil {
+			return fmt.Errorf(".env: %w; rerun ./ship init to refresh old generated credentials", err)
 		}
 	}
 	for _, route := range p.Config.Routes {

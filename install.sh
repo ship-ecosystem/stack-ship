@@ -5,9 +5,10 @@ usage() {
 	cat <<'USAGE'
 Install Ship Stack on Linux or macOS.
 
-Usage: sh install.sh [--version vX.Y.Z] [--bin-dir DIRECTORY]
+Usage: sh install.sh [--version vX.Y.Z] [--bin-dir DIRECTORY] [--project-directory DIRECTORY]
 
-The default destination is $HOME/.local/bin.
+The default destination is $HOME/.local/bin. The installer also writes ./ship
+in the current directory or the selected project directory.
 USAGE
 }
 
@@ -18,6 +19,7 @@ fail() {
 
 version=latest
 destination=${HOME:?HOME is required}/.local/bin
+project=$(pwd -P)
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--version)
@@ -28,11 +30,16 @@ while [ "$#" -gt 0 ]; do
 			[ "$#" -gt 1 ] && [ -n "$2" ] || fail "--bin-dir needs a directory"
 			destination=$2
 			shift 2 ;;
+		--project-directory)
+			[ "$#" -gt 1 ] && [ -n "$2" ] || fail "--project-directory needs a directory"
+			project=$2
+			shift 2 ;;
 		--help|-h) usage; exit 0 ;;
 		*) fail "unknown option $1" ;;
 	esac
 done
 
+project=$(CDPATH= cd -- "$project" && pwd -P) || fail "project directory does not exist"
 case "$version" in
 	latest) ;;
 	v[0-9]*)
@@ -89,6 +96,7 @@ fi
 [ "${actual%% *}" = "$expected" ] || fail "archive checksum mismatch"
 tar -xzf "$temporary/$archive" -C "$temporary" ship-stack
 mkdir -p "$destination"
+destination=$(CDPATH= cd -- "$destination" && pwd -P)
 [ ! -d "$destination/ship-stack" ] || fail "$destination/ship-stack is a directory"
 staged=$(mktemp "$destination/.ship-stack.XXXXXXXX")
 cat "$temporary/ship-stack" > "$staged"
@@ -96,7 +104,5 @@ chmod 755 "$staged"
 mv -f "$staged" "$destination/ship-stack"
 staged=
 printf 'Installed %s\n' "$destination/ship-stack"
-case ":$PATH:" in
-	*":$destination:"*) ;;
-	*) printf 'Add %s to PATH or run the executable by its full path.\n' "$destination" ;;
-esac
+"$destination/ship-stack" --project-directory "$project" launcher
+printf 'Run %s/ship init to configure the stack.\n' "$project"
