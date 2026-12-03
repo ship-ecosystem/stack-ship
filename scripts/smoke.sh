@@ -49,7 +49,8 @@ YAML
 
 verify_route() {
 	for seconds in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-		if [ "$(curl -fsS --max-time 2 -H 'Host: api.localhost' "http://127.0.0.1:$port/" 2>/dev/null)" = 'ship-stack smoke ok' ]; then
+		if stack_cli tls export-ca --output "$tmp/ca.pem" 2>/dev/null &&
+		   [ "$(curl -fsS --max-time 2 --noproxy '*' --cacert "$tmp/ca.pem" --resolve "api.localhost:$port:127.0.0.1" "https://api.localhost:$port/" 2>/dev/null)" = 'ship-stack smoke ok' ]; then
 			return 0
 		fi
 		sleep 1
@@ -61,12 +62,13 @@ verify_route() {
 for proxy in caddy nginx traefik; do
 	stack_cli init --no-interaction --name "$network" --network "$network" \
 		--service postgres --service reporting=postgres --service redis --service seaweedfs --service garage --proxy "$proxy" \
-		--http-port "$port" --route api.localhost=sample-api:80
+		--https-port "$port" --development-route api.localhost=sample-api:80,http,local \
+		--production-route api.localhost=api.example.com,public
 	case "$proxy" in
-		caddy) printf 'header X-Ship-Smoke caddy\n' > "$stack/Caddyfile.override" ;;
-		nginx) printf 'add_header X-Ship-Smoke nginx always;\n' > "$stack/nginx.conf.override" ;;
+		caddy) printf 'header X-Ship-Smoke caddy\n' > "$stack/Caddyfile.development.override" ;;
+		nginx) printf 'add_header X-Ship-Smoke nginx always;\n' > "$stack/nginx.conf.development.override" ;;
 		traefik)
-			cat > "$stack/routes.yml.override" <<'YAML'
+			cat > "$stack/routes.yml.development.override" <<'YAML'
 http:
   middlewares:
     smoke-headers:
@@ -77,13 +79,14 @@ http:
     route-1:
       middlewares: [smoke-headers]
 YAML
+			sed 's/X-Ship-Smoke: traefik/X-Ship-Smoke: production/' "$stack/routes.yml.development.override" > "$stack/routes.yml.production.override"
 			;;
 	esac
 	stack_cli check
 	stack_cli up --wait-timeout 240
 	app_compose up --detach
 	verify_route
-	curl -fsS -D - -o /dev/null -H 'Host: api.localhost' "http://127.0.0.1:$port/" |
+	curl -fsS -D - -o /dev/null --noproxy '*' --cacert "$tmp/ca.pem" --resolve "api.localhost:$port:127.0.0.1" "https://api.localhost:$port/" |
 		tr -d '\r' | grep -ix "x-ship-smoke: $proxy"
 done
 
@@ -107,8 +110,12 @@ if [ -n "${SHIP_SPEC_DIR:-}" ]; then
 	node "$SHIP_SPEC_DIR/tools/check-ship-json.mjs" "$stack/ship.json"
 	stack_cli release --tag smoke --no-env
 	node "$SHIP_SPEC_DIR/tools/check-release.mjs" "$stack/dist/ship/smoke"
+	docker run --rm --network none --entrypoint cat "$network-ship-proxy:smoke" /etc/traefik/routes.yml > "$tmp/production-routes.yml"
+	grep -Fq 'api.example.com' "$tmp/production-routes.yml"
+	grep -Fq 'X-Ship-Smoke: production' "$tmp/production-routes.yml"
+	if grep -Fq 'api.localhost' "$tmp/production-routes.yml"; then exit 1; fi
 fi
 stack_cli down
 docker network inspect "$network" >/dev/null
 docker volume inspect "${network}_postgres_data" "${network}_postgres-reporting_data" >/dev/null
-printf '%s\n' "Shared network, persistent volumes, all three proxy overrides and provider health passed."
+printf '%s\n' "Shared network, persistent volumes, development HTTPS, production routing, and provider health passed."

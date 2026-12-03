@@ -231,6 +231,7 @@ A route uses `HOST=SERVICE:PORT[,PROTOCOL[,TLS]]`. Protocol controls the upstrea
 TLS controls the public listener:
 
 - **`off`** serves plain HTTP and is the default. The proxy binds to `127.0.0.1` by default.
+- **`local`** serves HTTPS in development with a local certificate authority. It works with hostnames such as `api.localhost` on Caddy, NGINX, and Traefik.
 - **`public`** issues and renews Let's Encrypt certificates. Caddy and Traefik handle ACME directly. With NGINX, Ship Stack runs Certbot as `ship_acme` and NGINX serves the HTTP-01 challenge. Point public DNS to the host and make ports 80 and 443 reachable. The wizard offers to switch to the public listener, and unattended setup requires `--bind 0.0.0.0` with ports 80 and 443. Other routes on the same proxy use that listener too.
 - **`files`** loads `certs/<hostname>.crt` and `certs/<hostname>.key` for any of the three providers. The certificate and key belong on the host running the stack.
 
@@ -248,20 +249,52 @@ Replace `api.example.com` with your public hostname. Certificate issuance contin
 
 Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. Ship Stack writes the base proxy configuration under `docker/ship-stack/proxy/`.
 
+### Development HTTPS and production domains
+
+In `init`, add one route per upstream service. Choose the development hostname and HTTPS mode, then add a production hostname or select **Development only**. The wizard reviews both URLs before saving. For example:
+
+```sh
+./ship init --no-interaction --proxy caddy \
+  --development-route api.localhost=api-web:3000,http,local \
+  --production-route api.localhost=api.example.com,public
+./ship check
+./ship up
+./ship tls export-ca --output dev-ca.pem
+curl --cacert dev-ca.pem https://api.localhost
+```
+
+Import the exported public CA certificate into the browser or operating system trust store. In Postman, import the PEM under **Settings → Certificates → CA certificates**. Ship Stack keeps the development CA and certificate keys in local runtime state. Caddy keeps its development CA in its Docker data volume. Run `up` again to refresh Ship-managed NGINX or Traefik certificates approaching expiration. [Postman certificate settings](https://learning.postman.com/docs/use/send-requests/authorization/certificates/#add-a-ca-certificate)
+
+The route is saved in `ship-stack.json` with a shared upstream and two endpoint settings:
+
+```json
+{
+  "service": "api-web",
+  "port": 3000,
+  "protocol": "http",
+  "development": {"host": "api.localhost", "tls": "local"},
+  "production": {"host": "api.example.com", "tls": "public"}
+}
+```
+
+`./ship up` uses the development endpoints. `./ship build` and `./ship release` render the production endpoints and their corresponding service URLs, such as the Mercure public URL. Omit a route's `production` endpoint to keep it development-only. `--development-route` replaces the route list when specified. `--production-route DEV_HOST=PROD_HOST[,TLS]` adjusts the matching route, and `--production-route DEV_HOST=` removes its production endpoint. Existing flat `host` and `tls` routes and the `--route` flag continue to configure both environments. `--route` with `local` TLS creates a development-only route.
+
+The existing listener fields in `ship-stack.json` set the development listener. An optional `proxy.production` object accepts `bind`, `httpPort`, and `httpsPort`. The CLI options are `--production-bind`, `--production-http-port`, and `--production-https-port`. New production endpoints default to all IPv4 interfaces on ports 80 and 443. Let’s Encrypt requires a public hostname and those public listener settings. Local development defaults to loopback and supports alternate ports such as `--https-port 8443`.
+
 ### Customize the proxy
 
-Create the override for your selected provider alongside `ship.json`. `./ship check` validates the merged configuration with the proxy in an isolated Docker container. `./ship up` applies the merged files from `.ship-stack/proxy/`, and `./ship build` and `./ship release` embed the same configuration in the production proxy image. You can edit or remove an override and run `./ship up` again. The override files are yours to maintain and are preserved by `init`.
+Create override files alongside `ship.json`. Stack Ship applies the shared file first, then the file for the target environment. `./ship check` validates each configured environment in an isolated Docker container. `./ship up` applies the development files from `.ship-stack/proxy/`, and `./ship build` and `./ship release` embed the production files in the production proxy image. You can edit or remove an override and run the relevant command again. `init` preserves the override files.
 
-| File | Scope |
-| --- | --- |
-| `Caddyfile.override` | Caddyfile directives inside each generated site block |
-| `nginx.conf.override` | NGINX directives inside each generated proxy `server` block |
-| `traefik.yml.override` | Traefik static YAML settings such as `log` and `accessLog` |
-| `routes.yml.override` | Traefik dynamic YAML settings such as routers, middleware, and TLS options |
+| Scope | Shared | Development | Production |
+| --- | --- | --- | --- |
+| Caddy site directives | `Caddyfile.override` | `Caddyfile.development.override` | `Caddyfile.production.override` |
+| NGINX server directives | `nginx.conf.override` | `nginx.conf.development.override` | `nginx.conf.production.override` |
+| Traefik static YAML | `traefik.yml.override` | `traefik.yml.development.override` | `traefik.yml.production.override` |
+| Traefik dynamic YAML | `routes.yml.override` | `routes.yml.development.override` | `routes.yml.production.override` |
 
-For Caddy, put `header X-Content-Type-Options nosniff` in `Caddyfile.override`. For NGINX, put `add_header X-Content-Type-Options nosniff always;` in `nginx.conf.override`. The fragments go inside the generated blocks, so enter the directives directly. Traefik merges YAML mappings recursively and replaces lists. The generated file provider and the `web` and `websecure` listener addresses stay in place.
+For Caddy, put `header X-Content-Type-Options nosniff` in `Caddyfile.override`. For NGINX, put `add_header X-Content-Type-Options nosniff always;` in `nginx.conf.override`. Enter directives directly inside each fragment. Caddy and NGINX apply their native rules when directives repeat. Traefik merges YAML mappings recursively and replaces lists supplied by the environment layer. The generated file provider and the `web` and `websecure` listener addresses stay in place.
 
-For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship-stack/proxy/routes.yml`. Ship Stack numbers routes in hostname order.
+For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship-stack/proxy/routes.yml`. Ship Stack numbers routes by development hostname and uses the same ID for the corresponding production route. Put middleware that targets development-only routers in `routes.yml.development.override`.
 
 ```yaml
 http:
@@ -299,6 +332,7 @@ When upgrading an existing stack, rerun init to move generated connection settin
 | `./ship init --no-interaction` | Regenerate with saved choices and any supplied flags |
 | `./ship services` | Browse providers and their connection keys |
 | `./ship check` | Validate project configuration, environment, Compose, and proxy overrides |
+| `./ship tls export-ca --output dev-ca.pem` | Export the public development CA certificate after `up` |
 | `./ship doctor` | Inspect Docker, the external network, and container health |
 | `./ship up` | Create or adopt the Docker network, build stack images, and wait for services |
 | `./ship down` | Stop the stack and preserve its network and named volumes |
