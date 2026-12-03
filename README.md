@@ -11,6 +11,7 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
   - [Download an archive manually](#download-an-archive-manually)
   - [Build from source](#build-from-source)
 - [Services](#services)
+  - [Silo on older CPUs](#silo-on-older-cpus)
 - [Connect an app](#connect-an-app)
 - [Proxy options and overrides](#proxy-options)
   - [Development HTTPS and production domains](#development-https-and-production-domains)
@@ -185,6 +186,17 @@ Use these provider IDs with the repeatable `--service` option. The generated env
 | Browser testing | `selenium`, `playwright` |
 
 For example, `--service postgres --service reporting=postgres` creates two independent PostgreSQL services named `postgres` and `reporting`. Each has its own connection settings and data volume. Select images that support the deployment host's architecture.
+
+### Silo on older CPUs
+
+When Silo is selected, `./ship init` asks which image to use for all Silo instances in development and production.
+
+| `siloImage` | Compatibility |
+| --- | --- |
+| `standard` (default) | The RHEL 9-based image includes a shell and requires x86-64-v2 on amd64. |
+| `distroless` | Use on older x86-64 CPUs or VMs that hide x86-64-v2. This image has no shell. |
+
+Both variants use the same Silo release and data volumes. To switch an existing stack, run `./ship init --no-interaction --silo-image distroless` and then `./ship up`. For a new stack, include `--service silo` in the `init` command. Stack Ship saves the choice in `ship.json` and uses it when packaging production releases. [Silo images](https://github.com/pgsty/silo/releases/tag/RELEASE.2026-11-12T00-00-00Z) · [RHEL 9 architectures](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/9.0_release_notes/9.0_release_notes#architectures)
 
 ## Connect an app
 

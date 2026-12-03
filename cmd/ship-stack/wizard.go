@@ -48,8 +48,30 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (
 	for _, group := range catalog.Groups {
 		steps = append(steps, func() error { return chooseGroup(term, config.Services, group) })
 	}
+	hasSilo := func() bool {
+		for _, provider := range config.Services {
+			if provider == "silo" {
+				return true
+			}
+		}
+		return false
+	}
+	siloStep := len(steps) + 1
 	steps = append(steps,
 		func() error { return chooseNamed(term, config.Services) },
+		func() error {
+			if !hasSilo() {
+				return nil
+			}
+			variant, err := term.Select("Which Silo image?", "Applies to all Silo instances in development and production.", []ui.Option{
+				{Key: stack.SiloStandard, Label: "Standard (x86-64-v2 on amd64)", Detail: "Includes a shell"},
+				{Key: stack.SiloDistroless, Label: "Distroless (older x86-64 CPUs)", Detail: "Works on VMs without x86-64-v2. No shell."},
+			}, config.SiloVariant())
+			if err == nil {
+				config.SiloImage = variant
+			}
+			return err
+		},
 		func() error {
 			options := []ui.Option{
 				{Key: "none", Label: "None", Detail: "Shared services only or an existing proxy"},
@@ -120,6 +142,9 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (
 			case errors.Is(err, ui.Back):
 				if index > 0 {
 					index--
+					if index == siloStep && !hasSilo() {
+						index--
+					}
 					if config.Proxy.Provider == "none" && index >= len(steps)-4 {
 						index = len(steps) - 5
 					} else if index == len(steps)-2 && !slices.ContainsFunc(config.Routes, func(route stack.Route) bool {
@@ -549,7 +574,7 @@ func previewLines(project *stack.Project) []string {
 		for _, name := range stack.ServiceNames(config) {
 			provider, _ := catalog.Find(config.Services[name])
 			if provider.Group == group.Key {
-				section = append(section, fmt.Sprintf("  %-22s %s", name, provider.Label))
+				section = append(section, fmt.Sprintf("  %-22s %s", name, serviceLabel(config, name, provider.Label)))
 			}
 		}
 		if len(section) > 0 {

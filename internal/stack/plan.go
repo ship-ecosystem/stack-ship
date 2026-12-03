@@ -171,6 +171,10 @@ func (p *Plan) service(config Config, profile, name, key string, provider catalo
 	case "mongodb":
 		// A standalone instance speaks the same endpoint to all app projects.
 		environment["SHIP_MONGO_MODE"] = "standalone"
+	case "silo":
+		if config.SiloVariant() == SiloDistroless {
+			raw["image"] = raw["image"].(string) + "-distroless"
+		}
 	case "elasticsearch":
 		if profile == Development {
 			// Docker volumes on a shared workstation disk can have enough space for

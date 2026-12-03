@@ -24,6 +24,7 @@ type shipConfig struct {
 	Name       string            `json:"name,omitempty"`
 	Network    json.RawMessage   `json:"externalNetwork,omitempty"`
 	Services   map[string]string `json:"services,omitempty"`
+	SiloImage  string            `json:"siloImage,omitempty"`
 	Additional []instance        `json:"additionalServices,omitempty"`
 	Names      map[string]string `json:"serviceNames,omitempty"`
 }
@@ -79,6 +80,7 @@ func Load(dir string) (Config, error) {
 		return cfg, err
 	}
 	cfg.Proxy, cfg.Routes = side.Proxy, side.Routes
+	cfg.SiloImage = shared.SiloImage
 	if shared.Name != "" {
 		if !canonicalName.MatchString(shared.Name) {
 			return cfg, fmt.Errorf("invalid name %q in %s", shared.Name, ConfigFile)
@@ -146,6 +148,9 @@ func Load(dir string) (Config, error) {
 
 func (c Config) documents() (shipConfig, extras) {
 	main := shipConfig{Schema: schemaURL, Name: c.Name, Services: map[string]string{}, Names: map[string]string{}}
+	if c.SiloVariant() != SiloStandard {
+		main.SiloImage = c.SiloImage
+	}
 	main.Network, _ = json.Marshal(c.Network)
 	side := extras{Proxy: c.Proxy, Routes: c.Routes, LegacyAliases: map[string]string{}}
 	if !canonicalName.MatchString(c.Name) {

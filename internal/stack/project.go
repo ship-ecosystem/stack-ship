@@ -154,7 +154,7 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 }
 
 func sameConfig(a, b Config) bool {
-	return a.Name == b.Name && a.Network == b.Network && reflect.DeepEqual(a.Proxy, b.Proxy) &&
+	return a.Name == b.Name && a.Network == b.Network && a.SiloVariant() == b.SiloVariant() && reflect.DeepEqual(a.Proxy, b.Proxy) &&
 		maps.Equal(a.Services, b.Services) && reflect.DeepEqual(a.Routes, b.Routes)
 }
 

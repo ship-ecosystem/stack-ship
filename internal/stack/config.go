@@ -23,6 +23,9 @@ const (
 	ProxyName   = "ship-proxy"
 	Development = "development"
 	Production  = "production"
+
+	SiloStandard   = "standard"
+	SiloDistroless = "distroless"
 )
 
 var (
@@ -33,11 +36,12 @@ var (
 )
 
 type Config struct {
-	Name     string            `json:"name"`
-	Network  string            `json:"network"`
-	Services map[string]string `json:"services"`
-	Proxy    Proxy             `json:"proxy"`
-	Routes   []Route           `json:"routes"`
+	Name      string            `json:"name"`
+	Network   string            `json:"network"`
+	Services  map[string]string `json:"services"`
+	SiloImage string            `json:"siloImage,omitempty"`
+	Proxy     Proxy             `json:"proxy"`
+	Routes    []Route           `json:"routes"`
 }
 
 type Proxy struct {
@@ -154,12 +158,22 @@ func ServiceNames(config Config) []string {
 func ValidName(value string) bool    { return stackName.MatchString(value) }
 func ValidNetwork(value string) bool { return networkName.MatchString(value) }
 
+func (c Config) SiloVariant() string {
+	if c.SiloImage == "" {
+		return SiloStandard
+	}
+	return c.SiloImage
+}
+
 func (c Config) Validate() error {
 	if !ValidName(c.Name) {
 		return fmt.Errorf("invalid stack name %q (use lowercase letters, numbers, hyphens or underscores)", c.Name)
 	}
 	if !ValidNetwork(c.Network) {
 		return fmt.Errorf("invalid Docker network name %q", c.Network)
+	}
+	if variant := c.SiloVariant(); variant != SiloStandard && variant != SiloDistroless {
+		return fmt.Errorf("invalid siloImage %q; use standard or distroless", variant)
 	}
 	prefixes := map[string]string{}
 	for _, name := range ServiceNames(c) {

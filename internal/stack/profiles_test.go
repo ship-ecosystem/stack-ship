@@ -127,6 +127,48 @@ func TestElasticsearchDiskHeadroomOnlyAppliesToDevelopment(t *testing.T) {
 	}
 }
 
+func TestSiloImageRoundTripAndProfiles(t *testing.T) {
+	dir := t.TempDir()
+	config := ForDirectory(dir)
+	config.Services["silo"] = "silo"
+	config.Services["archive"] = "silo"
+	standard, err := Prepare(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := standard.Save(nil); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := Load(dir)
+	if err != nil || previous.SiloVariant() != SiloStandard {
+		t.Fatalf("missing siloImage should select standard: %v", err)
+	}
+	config.SiloImage = SiloDistroless
+	distroless, err := Prepare(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := distroless.Save(&previous); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(dir)
+	if err != nil || !sameConfig(config, loaded) {
+		t.Fatalf("did not reload the Silo image choice from ship.json: %v", err)
+	}
+	for _, pair := range [][2]*Plan{
+		{standard.Plan, distroless.Plan}, {standard.productionPlan, distroless.productionPlan},
+	} {
+		if bytes.Count(pair[1].Compose, []byte("-distroless\n")) != 2 ||
+			!bytes.Equal(pair[0].Compose, bytes.ReplaceAll(pair[1].Compose, []byte("-distroless\n"), []byte("\n"))) {
+			t.Error("the variant should change only the image tags for default and named Silo instances")
+		}
+	}
+	config.SiloImage = "alpine"
+	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "siloImage") {
+		t.Fatalf("expected an unsupported image variant to fail validation, got %v", err)
+	}
+}
+
 func TestDevelopmentCAAndCertificatesAreReused(t *testing.T) {
 	dir := t.TempDir()
 	config := ForDirectory(dir)

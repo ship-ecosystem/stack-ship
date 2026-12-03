@@ -154,6 +154,14 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	plain := set.Bool("plain", false, "Use numbered prompts instead of the full-screen wizard")
 	name := set.String("name", "", "Set the Compose project name")
 	network := set.String("network", "", "Set the shared Docker network name")
+	var siloImage string
+	set.Func("silo-image", "Select `VARIANT` (standard or distroless) for every Silo instance", func(value string) error {
+		if value != stack.SiloStandard && value != stack.SiloDistroless {
+			return errors.New("use standard or distroless")
+		}
+		siloImage = value
+		return nil
+	})
 	proxy := set.String("proxy", "", "Select none, caddy, nginx or traefik")
 	bind := set.String("bind", "", "Proxy bind address (127.0.0.1 or 0.0.0.0)")
 	httpPort := set.Int("http-port", 0, "Proxy HTTP host port")
@@ -209,6 +217,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	}
 	if *network != "" {
 		config.Network = *network
+	}
+	if siloImage != "" {
+		config.SiloImage = siloImage
 	}
 	if *proxy != "" {
 		config.Proxy.Provider = *proxy
@@ -329,7 +340,7 @@ func printSummary(term *ui.Terminal, config stack.Config, environments ...string
 		for _, name := range stack.ServiceNames(config) {
 			provider, _ := catalog.Find(config.Services[name])
 			if provider.Group == group.Key {
-				rows = append(rows, []string{name, provider.Label})
+				rows = append(rows, []string{name, serviceLabel(config, name, provider.Label)})
 			}
 		}
 		if len(rows) > 0 {
@@ -338,6 +349,13 @@ func printSummary(term *ui.Terminal, config stack.Config, environments ...string
 		}
 	}
 	printProxyRoutes(term, config, environments...)
+}
+
+func serviceLabel(config stack.Config, name, label string) string {
+	if config.Services[name] == "silo" {
+		return label + " (" + config.SiloVariant() + ")"
+	}
+	return label
 }
 
 func printProxyRoutes(term *ui.Terminal, config stack.Config, environments ...string) {
