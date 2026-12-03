@@ -20,7 +20,7 @@ func help(term *ui.Terminal) {
 		title string
 		rows  [][]string
 	}{
-		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"launcher", "Create the project-local ./ship launcher"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate definitions, generated files, and environment settings"}, {"doctor", "Diagnose Docker, network, and container health"}}},
+		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"launcher", "Create the project-local ./ship launcher"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Diagnose Docker, network, and container health"}}},
 		{"Run", [][]string{{"up", "Start the shared stack and wait for services"}, {"down", "Stop the stack and keep its network and data"}, {"ps", "Show running and stopped services"}, {"logs", "View logs from the stack or a single service"}}},
 		{"Deliver", [][]string{{"build", "Build the production images locally"}, {"release", "Export a portable release with pinned images and a Ship manifest"}}},
 		{"Global options", [][]string{{"--project-directory DIR", "Select the stack folder"}, {"--version", "Show the installed version"}, {"--help", "Show this guide"}}},

@@ -85,6 +85,8 @@ type production struct {
 	env      []byte
 	settings releaseEnv
 	images   []string
+	project  *Project
+	proxy    *proxyOverrides
 }
 
 func (p *Project) BuildProduction(ctx context.Context, docker Docker) ([]string, error) {
@@ -148,6 +150,16 @@ func (p *Project) production(tag string) (*production, error) {
 	if err := yaml.Unmarshal(p.Plan.Compose, &model); err != nil {
 		return nil, err
 	}
+	overrides, err := p.proxyOverrides()
+	if err != nil {
+		return nil, err
+	}
+	assets := maps.Clone(p.Plan.Assets)
+	if overrides != nil {
+		for _, file := range overrides.files {
+			assets[proxyAssets+"/"+file.name] = file.data
+		}
+	}
 
 	dir, err := os.MkdirTemp("", "ship-stack-build-")
 	if err != nil {
@@ -159,9 +171,9 @@ func (p *Project) production(tag string) (*production, error) {
 			os.RemoveAll(dir)
 		}
 	}()
-	build := &production{dir: dir, model: model, env: data, settings: settings, services: map[string]map[string]any{}, images: []string{}}
-	for _, path := range slices.Sorted(maps.Keys(p.Plan.Assets)) {
-		if err := writeReleaseFile(dir, path, p.Plan.Assets[path], 0o644); err != nil {
+	build := &production{dir: dir, model: model, env: data, settings: settings, services: map[string]map[string]any{}, images: []string{}, project: p, proxy: overrides}
+	for _, path := range slices.Sorted(maps.Keys(assets)) {
+		if err := writeReleaseFile(dir, path, assets[path], 0o644); err != nil {
 			return nil, err
 		}
 	}
@@ -197,7 +209,7 @@ func portableProxy(dir, name string, service map[string]any) error {
 	mounts, _ := service["volumes"].([]any)
 	kept := []any{}
 	var dockerfile strings.Builder
-	context := AssetsDir + "/proxy"
+	context := proxyAssets
 	if patch, ok := service["build"].(map[string]any); ok {
 		source := filepath.Join(dir, filepath.FromSlash(context), patch["dockerfile"].(string))
 		body, err := os.ReadFile(source)
@@ -211,7 +223,7 @@ func portableProxy(dir, name string, service map[string]any) error {
 	for _, mount := range mounts {
 		text := mount.(string)
 		source, target, _ := strings.Cut(text, ":")
-		if !strings.HasPrefix(source, "./"+AssetsDir+"/proxy/") {
+		if !strings.HasPrefix(source, "./"+proxyAssets+"/") {
 			kept = append(kept, mount)
 			continue
 		}
@@ -225,6 +237,9 @@ func portableProxy(dir, name string, service map[string]any) error {
 }
 
 func (b *production) run(ctx context.Context, docker Docker) error {
+	if err := b.proxy.validate(ctx, docker, b.project); err != nil {
+		return err
+	}
 	if len(b.images) == 0 {
 		return nil
 	}

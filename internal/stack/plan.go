@@ -68,7 +68,7 @@ func Build(config Config) (*Plan, error) {
 	}
 	networks := map[string]any{"shared": map[string]any{"name": config.Network, "external": true}}
 	if config.Proxy.Provider != "none" {
-		model, acme, err := plan.proxy(config)
+		model, acme, err := plan.proxy(config, nil)
 		if err != nil {
 			return nil, err
 		}

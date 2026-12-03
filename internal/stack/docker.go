@@ -15,6 +15,7 @@ import (
 
 type Docker struct {
 	Dir            string
+	ProxyCompose   string
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	IgnoreEnv      []string
@@ -23,6 +24,9 @@ type Docker struct {
 
 func (d Docker) composeArgs(args ...string) ([]string, error) {
 	command := []string{"compose", "--project-directory", d.Dir, "--env-file", EnvFile, "-f", ComposeFile}
+	if d.ProxyCompose != "" {
+		command = append(command, "-f", d.ProxyCompose)
+	}
 	if _, err := os.Stat(filepath.Join(d.Dir, Override)); err == nil {
 		command = append(command, "-f", Override)
 	} else if !errors.Is(err, os.ErrNotExist) {

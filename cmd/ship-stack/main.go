@@ -348,6 +348,9 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		if err := project.ValidateGenerated(); err != nil {
 			return err
 		}
+		if err := project.UseProxyOverrides(ctx, &docker); err != nil {
+			return err
+		}
 		if err := docker.Compose(ctx, "config", "--quiet"); err != nil {
 			return err
 		}

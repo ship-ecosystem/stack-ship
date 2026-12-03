@@ -10,6 +10,10 @@ import (
 )
 
 const (
+	proxyAssets          = AssetsDir + "/proxy"
+	caddyImage           = "caddy:2.11.9-alpine"
+	nginxImage           = "nginx:1.30.8-alpine"
+	traefikImage         = "traefik:v3.8.0"
 	certsDir             = "./certs:/etc/ship-stack/certs:ro"
 	letsencryptDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 	acmeService          = "ship_acme"
@@ -20,7 +24,7 @@ const (
 //go:embed certbot.sh
 var certbotScript []byte
 
-func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
+func (p *Plan) proxy(config Config, overrides map[string][]byte) (map[string]any, map[string]any, error) {
 	routes := slices.Clone(config.Routes)
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.Host, b.Host) })
 	var http, https, files bool
@@ -46,23 +50,23 @@ func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 	if files {
 		mounts = append(mounts, certsDir)
 	}
-	path := AssetsDir + "/proxy"
+	path := proxyAssets
 	switch config.Proxy.Provider {
 	case "caddy":
 		p.proxyBuild(model, path, ProxyName, `FROM caddy:2.11.9-builder-alpine AS caddy-build
 # GO-2026-6860 is fixed in golang.org/x/net v0.62.0.
 RUN xcaddy build v2.11.9 --output /usr/bin/caddy --replace golang.org/x/net=golang.org/x/net@v0.62.0
 
-FROM caddy:2.11.9-alpine
+FROM `+caddyImage+`
 ARG SHIP_IMAGE_PATCH_DATE
 RUN apk upgrade --no-cache
 COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
 `)
-		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0)
+		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0, overrides["Caddyfile.override"])
 		mounts = append(mounts, "./"+path+"/Caddyfile:/etc/caddy/Caddyfile:ro", "proxy_data:/data", "proxy_config:/config")
 	case "nginx":
-		p.patchAlpineImage(model, path, ProxyName, "nginx:1.30.8-alpine")
-		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https, domains)
+		p.patchAlpineImage(model, path, ProxyName, nginxImage)
+		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https, domains, overrides["nginx.conf.override"])
 		mounts = append(mounts, "./"+path+"/default.conf:/etc/nginx/conf.d/default.conf:ro")
 		if len(domains) > 0 {
 			mounts = append(mounts, "proxy_acme_webroot:"+acmeWebroot+":ro", "proxy_acme_published:"+acmeCertificates+":ro")
@@ -91,8 +95,8 @@ RUN apk upgrade --no-cache \
 `)
 		}
 	case "traefik":
-		p.patchAlpineImage(model, path, ProxyName, "traefik:v3.8.0")
-		static, dynamic, err := traefikConfig(routes)
+		p.patchAlpineImage(model, path, ProxyName, traefikImage)
+		static, dynamic, err := traefikConfig(routes, overrides)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -142,7 +146,7 @@ func certificate(host string) (string, string) {
 	return base + ".crt", base + ".key"
 }
 
-func caddyConfig(routes []Route, automatic bool) []byte {
+func caddyConfig(routes []Route, automatic bool, override []byte) []byte {
 	var out strings.Builder
 	if automatic {
 		fmt.Fprintf(&out, "{\n\tacme_ca %s\n}\n\n", letsencryptDirectory)
@@ -157,6 +161,7 @@ func caddyConfig(routes []Route, automatic bool) []byte {
 			crt, key := certificate(route.Host)
 			fmt.Fprintf(&out, "\ttls %s %s\n", crt, key)
 		}
+		writeProxyFragment(&out, "Caddyfile.override", override)
 		scheme, address := backend(route)
 		fmt.Fprintf(&out, "\treverse_proxy %s://%s", scheme, address)
 		if route.Protocol == "grpcs" {
@@ -167,7 +172,7 @@ func caddyConfig(routes []Route, automatic bool) []byte {
 	return []byte(out.String())
 }
 
-func nginxConfig(routes []Route, http, https bool, domains []string) []byte {
+func nginxConfig(routes []Route, http, https bool, domains []string, override []byte) []byte {
 	var out strings.Builder
 	out.WriteString("map $http_upgrade $ship_connection {\n    default upgrade;\n    '' close;\n}\n")
 	if len(domains) > 0 {
@@ -205,6 +210,7 @@ func nginxConfig(routes []Route, http, https bool, domains []string) []byte {
 		if grpc || route.TLS != "off" {
 			out.WriteString("    http2 on;\n")
 		}
+		writeProxyFragment(&out, "nginx.conf.override", override)
 		fmt.Fprintf(&out, "    location / {\n        set $ship_backend %s://%s:%d;\n", route.Protocol, route.Service, route.Port)
 		if grpc {
 			out.WriteString("        grpc_pass $ship_backend;\n        grpc_set_header Host $host;\n        grpc_set_header X-Forwarded-Proto $scheme;\n")
@@ -222,10 +228,22 @@ func nginxConfig(routes []Route, http, https bool, domains []string) []byte {
 	return []byte(out.String())
 }
 
-func traefikConfig(routes []Route) ([]byte, []byte, error) {
+func writeProxyFragment(out *strings.Builder, name string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\n# %s\n", name)
+	out.Write(data)
+	if data[len(data)-1] != '\n' {
+		out.WriteByte('\n')
+	}
+	out.WriteByte('\n')
+}
+
+func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte, error) {
 	static := map[string]any{
-		"entryPoints": map[string]any{"web": map[string]string{"address": ":80"}, "websecure": map[string]string{"address": ":443"}},
-		"providers":   map[string]any{"file": map[string]any{"filename": "/etc/traefik/routes.yml"}},
+		"entryPoints": map[string]any{"web": map[string]any{"address": ":80"}, "websecure": map[string]any{"address": ":443"}},
+		"providers":   map[string]any{"file": map[string]any{"filename": traefikRoutesPath}},
 	}
 	routers, services := map[string]any{}, map[string]any{}
 	var certificates []map[string]string
@@ -239,7 +257,7 @@ func traefikConfig(routes []Route) ([]byte, []byte, error) {
 		case "public":
 			public = true
 			entry = "websecure"
-			router["tls"] = map[string]string{"certResolver": "ship"}
+			router["tls"] = map[string]any{"certResolver": "ship"}
 			routers[id+"-redirect"] = map[string]any{
 				"rule": rule, "service": id, "entryPoints": []string{"web"}, "middlewares": []string{"ship-https"},
 			}
@@ -257,13 +275,31 @@ func traefikConfig(routes []Route) ([]byte, []byte, error) {
 	http := map[string]any{"routers": routers, "services": services}
 	if public {
 		static["certificatesResolvers"] = map[string]any{"ship": map[string]any{"acme": map[string]any{
-			"storage": "/acme/acme.json", "caServer": letsencryptDirectory, "httpChallenge": map[string]string{"entryPoint": "web"},
+			"storage": "/acme/acme.json", "caServer": letsencryptDirectory, "httpChallenge": map[string]any{"entryPoint": "web"},
 		}}}
 		http["middlewares"] = map[string]any{"ship-https": map[string]any{"redirectScheme": map[string]any{"scheme": "https", "permanent": true}}}
 	}
 	dynamic := map[string]any{"http": http}
 	if len(certificates) > 0 {
 		dynamic["tls"] = map[string]any{"certificates": certificates}
+	}
+	if err := mergeProxyYAML(static, "traefik.yml.override", overrides); err != nil {
+		return nil, nil, err
+	}
+	providers, _ := static["providers"].(map[string]any)
+	file, _ := providers["file"].(map[string]any)
+	if file["filename"] != traefikRoutesPath || file["directory"] != nil {
+		return nil, nil, fmt.Errorf("traefik.yml.override must keep providers.file.filename set to %s", traefikRoutesPath)
+	}
+	listeners, _ := static["entryPoints"].(map[string]any)
+	for _, entry := range []struct{ name, address string }{{"web", ":80"}, {"websecure", ":443"}} {
+		settings, _ := listeners[entry.name].(map[string]any)
+		if settings["address"] != entry.address {
+			return nil, nil, fmt.Errorf("traefik.yml.override must keep entryPoints.%s.address set to %s", entry.name, entry.address)
+		}
+	}
+	if err := mergeProxyYAML(dynamic, "routes.yml.override", overrides); err != nil {
+		return nil, nil, err
 	}
 	configuration, err := yamlFile(static)
 	if err != nil {
