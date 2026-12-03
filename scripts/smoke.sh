@@ -14,7 +14,7 @@ network=ship-stack-smoke-$token
 stack=$tmp/stack
 app=$tmp/app
 mkdir "$stack" "$app"
-stack_cli() { "$binary" --project-directory "$stack" "$@"; }
+stack_cli() { "$stack/ship" "$@"; }
 app_compose() { docker compose --project-directory "$app" -f "$app/compose.yml" "$@"; }
 cleanup() {
 	app_compose down >/dev/null 2>&1 || true
@@ -29,13 +29,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+"$binary" --project-directory "$stack" launcher
 
 printf '%s\n' "ship-stack smoke ok" > "$app/index.html"
 cat > "$app/compose.yml" <<YAML
 name: $network-app
 services:
   sample-api:
-    image: nginx:1-alpine
+    image: nginx:1.30.8-alpine
     volumes:
       - ./index.html:/usr/share/nginx/html/index.html:ro
     networks: [shared]
@@ -58,7 +59,7 @@ verify_route() {
 
 for proxy in caddy nginx traefik; do
 	stack_cli init --no-interaction --name "$network" --network "$network" \
-		--service postgres --service reporting=postgres --service redis --service seaweedfs --proxy "$proxy" \
+		--service postgres --service reporting=postgres --service redis --service seaweedfs --service garage --proxy "$proxy" \
 		--http-port "$port" --route api.localhost=sample-api:80
 	stack_cli check
 	stack_cli up --wait-timeout 240
@@ -75,10 +76,13 @@ for database in postgres reporting; do
 	' | grep -qx f
 done
 compose exec -T redis redis-cli ping | grep -qx PONG
-connections="$stack/.ship-stack/connections"
-grep -qx 'DB_HOST=postgres' "$connections/postgres.env"
-grep -qx 'DB_HOST=reporting' "$connections/reporting.env"
-grep -qx 'AWS_ENDPOINT=http://seaweedfs:8333' "$connections/seaweedfs.env"
+compose exec -T garage /garage status >/dev/null
+grep -qx 'CONNECT_POSTGRES_DB_HOST=postgres' "$stack/.env"
+grep -qx 'CONNECT_REPORTING_DB_HOST=reporting' "$stack/.env"
+grep -qx 'CONNECT_SEAWEEDFS_AWS_ENDPOINT=http://seaweedfs:8333' "$stack/.env.production"
+grep -qx 'CONNECT_GARAGE_AWS_ACCESS_KEY_ID=' "$stack/.env.production.example"
+[ -f "$stack/.env.example" ]
+[ ! -e "$stack/.ship-stack/connections" ]
 if [ -n "${SHIP_SPEC_DIR:-}" ]; then
 	node "$SHIP_SPEC_DIR/tools/check-ship-json.mjs" "$stack/ship.json"
 	stack_cli release --tag smoke --no-env
