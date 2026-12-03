@@ -29,11 +29,12 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 wi
 done
 
 cp "$root/install.sh" "$out/install.sh"
+cp "$root/install.ps1" "$out/install.ps1"
 (
 	cd "$out"
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum ship-stack_*.tar.gz install.sh > SHA256SUMS
+		sha256sum ship-stack_*.tar.gz install.sh install.ps1 > SHA256SUMS
 	else
-		shasum -a 256 ship-stack_*.tar.gz install.sh > SHA256SUMS
+		shasum -a 256 ship-stack_*.tar.gz install.sh install.ps1 > SHA256SUMS
 	fi
 )
