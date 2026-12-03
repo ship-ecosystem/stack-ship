@@ -1,0 +1,906 @@
+{
+  "postgres": {
+    "group": "database",
+    "label": "PostgreSQL",
+    "profile": {
+      "compose": {
+        "expose": [
+          5432
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM postgres:18.7-alpine\nRUN apk upgrade --no-cache\n"
+        },
+        "environment": {
+          "POSTGRES_DB": "${SHIPSEED_DB_DATABASE:-app}",
+          "POSTGRES_USER": "${SHIPSEED_DB_USERNAME:-app}",
+          "POSTGRES_PASSWORD": "${SHIPSEED_DB_PASSWORD:?SHIPSEED_DB_PASSWORD is required in .env.production}"
+        },
+        "volumes": [
+          "postgres-shipseed_data:/var/lib/postgresql"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""
+          ],
+          "interval": "5s",
+          "timeout": "3s",
+          "retries": 10
+        }
+      },
+      "environment": {
+        "SHIPSEED_DB_HOST": "shiphostname",
+        "SHIPSEED_DB_PORT": "5432",
+        "SHIPSEED_DB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+        "SHIPSEED_DB_USERNAME": "${SHIPSEED_DB_USERNAME:-app}",
+        "SHIPSEED_DB_PASSWORD": "${SHIPSEED_DB_PASSWORD:?SHIPSEED_DB_PASSWORD is required in .env.production}"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""
+      ]
+    }
+  },
+  "mysql": {
+    "group": "database",
+    "label": "MySQL",
+    "profile": {
+      "compose": {
+        "expose": [
+          3306
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM mysql:9.7.4\nRUN microdnf --disablerepo='mysql*' -y upgrade && microdnf clean all\n"
+        },
+        "environment": {
+          "MYSQL_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+          "MYSQL_USER": "${SHIPSEED_DB_USERNAME:-app}",
+          "MYSQL_PASSWORD": "${SHIPSEED_DB_PASSWORD:?SHIPSEED_DB_PASSWORD is required in .env.production}",
+          "MYSQL_ROOT_PASSWORD": "${SHIPSEED_DB_ROOT_PASSWORD:?SHIPSEED_DB_ROOT_PASSWORD is required in .env.production}"
+        },
+        "volumes": [
+          "mysql-shipseed_data:/var/lib/mysql"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 20,
+          "start_period": "15s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_DB_HOST": "shiphostname",
+        "SHIPSEED_DB_PORT": "3306",
+        "SHIPSEED_DB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+        "SHIPSEED_DB_USERNAME": "${SHIPSEED_DB_USERNAME:-app}",
+        "SHIPSEED_DB_PASSWORD": "${SHIPSEED_DB_PASSWORD:?SHIPSEED_DB_PASSWORD is required in .env.production}"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec mysql -u\"$MYSQL_USER\" -p\"$MYSQL_PASSWORD\" \"$MYSQL_DATABASE\""
+      ]
+    }
+  },
+  "redis": {
+    "group": "cache",
+    "label": "Redis",
+    "profile": {
+      "compose": {
+        "image": "redis:8.10.3-alpine3.23",
+        "expose": [
+          6379
+        ],
+        "command": [
+          "redis-server",
+          "--save",
+          "60",
+          "1",
+          "--appendonly",
+          "yes"
+        ],
+        "volumes": [
+          "redis-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "redis-cli",
+            "ping"
+          ],
+          "interval": "5s",
+          "timeout": "3s",
+          "retries": 10
+        }
+      },
+      "environment": {
+        "SHIPSEED_REDIS_URL": "redis://shiphostname:6379/0",
+        "SHIPSEED_REDIS_HOST": "shiphostname",
+        "SHIPSEED_REDIS_PORT": "6379"
+      }
+    }
+  },
+  "rabbitmq": {
+    "group": "broker",
+    "label": "RabbitMQ",
+    "profile": {
+      "compose": {
+        "image": "rabbitmq:4.4.1-management-alpine",
+        "expose": [
+          5672,
+          15672
+        ],
+        "environment": {
+          "RABBITMQ_DEFAULT_USER": "${SHIPSEED_RABBITMQ_USER:-app}",
+          "RABBITMQ_DEFAULT_PASS": "${SHIPSEED_RABBITMQ_PASSWORD:?SHIPSEED_RABBITMQ_PASSWORD is required in .env.production}",
+          "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS": "-rabbitmq_management_agent disable_metrics_collector true -rabbitmq_management disable_stats true enable_queue_totals true"
+        },
+        "volumes": [
+          "rabbitmq-shipseed_data:/var/lib/rabbitmq"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "rabbitmq-diagnostics",
+            "-q",
+            "ping"
+          ],
+          "interval": "10s",
+          "timeout": "10s",
+          "retries": 12,
+          "start_period": "20s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_AMQP_URL": "amqp://${SHIPSEED_RABBITMQ_USER:-app}:${SHIPSEED_RABBITMQ_PASSWORD:?SHIPSEED_RABBITMQ_PASSWORD is required in .env.production}@shiphostname:5672//",
+        "SHIPSEED_RABBITMQ_HOST": "shiphostname",
+        "SHIPSEED_RABBITMQ_PORT": "5672",
+        "SHIPSEED_RABBITMQ_USER": "${SHIPSEED_RABBITMQ_USER:-app}",
+        "SHIPSEED_RABBITMQ_PASSWORD": "${SHIPSEED_RABBITMQ_PASSWORD:?SHIPSEED_RABBITMQ_PASSWORD is required in .env.production}",
+        "SHIPSEED_RABBITMQ_VHOST": "/"
+      }
+    }
+  },
+  "mailpit": {
+    "group": "mail",
+    "label": "Mailpit",
+    "profile": {
+      "compose": {
+        "image": "axllent/mailpit:v1.34.0",
+        "expose": [
+          1025,
+          8025
+        ]
+      },
+      "environment": {
+        "SHIPSEED_MAIL_HOST": "shiphostname",
+        "SHIPSEED_MAIL_PORT": "1025"
+      }
+    }
+  },
+  "meilisearch": {
+    "group": "search",
+    "label": "Meilisearch",
+    "profile": {
+      "compose": {
+        "image": "getmeili/meilisearch:v1.57.0",
+        "expose": [
+          7700
+        ],
+        "environment": {
+          "MEILI_MASTER_KEY": "${SHIPSEED_MEILISEARCH_KEY:?SHIPSEED_MEILISEARCH_KEY is required in .env.production}",
+          "MEILI_NO_ANALYTICS": "true",
+          "MEILI_ENV": "production"
+        },
+        "volumes": [
+          "meilisearch-shipseed_data:/meili_data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "curl -fsS http://127.0.0.1:7700/health >/dev/null"
+          ],
+          "interval": "5s",
+          "timeout": "3s",
+          "retries": 10,
+          "start_period": "5s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_MEILISEARCH_URL": "http://shiphostname:7700",
+        "SHIPSEED_MEILISEARCH_HOST": "http://shiphostname:7700",
+        "SHIPSEED_MEILISEARCH_KEY": "${SHIPSEED_MEILISEARCH_KEY:?SHIPSEED_MEILISEARCH_KEY is required in .env.production}"
+      }
+    }
+  },
+  "mercure": {
+    "group": "broadcasting",
+    "label": "Mercure (Server-Sent Events)",
+    "profile": {
+      "compose": {
+        "image": "dunglas/mercure:v1.1.6",
+        "environment": {
+          "SERVER_NAME": ":80",
+          "MERCURE_PUBLISHER_JWT_KEY": "${SHIPSEED_MERCURE_JWT_SECRET:?SHIPSEED_MERCURE_JWT_SECRET is required in .env.production}",
+          "MERCURE_SUBSCRIBER_JWT_KEY": "${SHIPSEED_MERCURE_JWT_SECRET:?SHIPSEED_MERCURE_JWT_SECRET is required in .env.production}",
+          "MERCURE_TRUSTED_ISSUERS": "${SHIPSEED_MERCURE_JWT_ISSUER:?SHIPSEED_MERCURE_JWT_ISSUER is required in .env.production}",
+          "MERCURE_EXTRA_DIRECTIVES": "protocol_version_compatibility 8\nresource_identifier ${SHIPSEED_MERCURE_PUBLIC_URL:?SHIPSEED_MERCURE_PUBLIC_URL is required in .env.production}\ncors_origins ${SHIPSEED_MERCURE_ALLOWED_ORIGINS:?SHIPSEED_MERCURE_ALLOWED_ORIGINS is required in .env.production}"
+        },
+        "volumes": [
+          "mercure-shipseed_data:/data",
+          "mercure-shipseed_config:/config"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "wget",
+            "-q",
+            "--spider",
+            "http://127.0.0.1:2019/mercure/health/ready"
+          ],
+          "interval": "5s",
+          "timeout": "3s",
+          "retries": 10
+        }
+      },
+      "environment": {
+        "SHIPSEED_MERCURE_URL": "http://shiphostname:80/.well-known/mercure",
+        "SHIPSEED_MERCURE_PUBLIC_URL": "${SHIPSEED_MERCURE_PUBLIC_URL:?SHIPSEED_MERCURE_PUBLIC_URL is required in .env.production}",
+        "SHIPSEED_MERCURE_JWT_SECRET": "${SHIPSEED_MERCURE_JWT_SECRET:?SHIPSEED_MERCURE_JWT_SECRET is required in .env.production}",
+        "SHIPSEED_MERCURE_JWT_ISSUER": "${SHIPSEED_MERCURE_JWT_ISSUER:?SHIPSEED_MERCURE_JWT_ISSUER is required in .env.production}",
+        "SHIPSEED_VITE_MERCURE_HUB_URL": "${SHIPSEED_MERCURE_PUBLIC_URL:?SHIPSEED_MERCURE_PUBLIC_URL is required in .env.production}"
+      },
+      "http": [
+        {
+          "port": 80,
+          "role": "sse",
+          "health": "/",
+          "urlSetting": "SHIPSEED_MERCURE_PUBLIC_URL"
+        }
+      ]
+    }
+  },
+  "selenium": {
+    "group": "testing",
+    "label": "Selenium (Chromium)",
+    "profile": {
+      "compose": {
+        "image": "selenium/standalone-chromium:4.53.0-20261120",
+        "expose": [
+          4444
+        ],
+        "shm_size": "2gb",
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "/opt/bin/check-grid.sh --host 127.0.0.1 --port 4444"
+          ],
+          "interval": "10s",
+          "timeout": "10s",
+          "retries": 12,
+          "start_period": "20s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_SELENIUM_REMOTE_URL": "http://shiphostname:4444/wd/hub",
+        "SHIPSEED_APP_URL": "http://ship-app.test:8000"
+      }
+    }
+  },
+  "playwright": {
+    "group": "testing",
+    "label": "Playwright (browser server)",
+    "profile": {
+      "compose": {
+        "image": "mcr.microsoft.com/playwright:v1.65.1-noble",
+        "expose": [
+          3000
+        ],
+        "init": true,
+        "user": "pwuser",
+        "working_dir": "/home/pwuser",
+        "shm_size": "2gb",
+        "command": [
+          "/bin/sh",
+          "-c",
+          "npx -y playwright@1.65.1 run-server --port 3000 --host 0.0.0.0"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "node",
+            "-e",
+            "const s=require('net').connect(3000,'127.0.0.1');s.on('connect',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1))"
+          ],
+          "interval": "10s",
+          "timeout": "5s",
+          "retries": 12,
+          "start_period": "30s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_PLAYWRIGHT_WS_URL": "ws://shiphostname:3000/",
+        "SHIPSEED_PW_TEST_CONNECT_WS_ENDPOINT": "ws://shiphostname:3000/",
+        "SHIPSEED_PLAYWRIGHT_BASE_URL": "http://ship-app.test:8000",
+        "SHIPSEED_APP_URL": "http://ship-app.test:8000"
+      }
+    }
+  },
+  "garage": {
+    "group": "storage",
+    "label": "Garage",
+    "profile": {
+      "compose": {
+        "expose": [
+          3900,
+          3903
+        ],
+        "build": {
+          "context": "./docker/ship/garage",
+          "dockerfile": "Dockerfile",
+          "args": {
+            "GARAGE_RPC_PUBLIC_ADDR": "shiphostname:3901"
+          }
+        },
+        "command": [
+          "/garage",
+          "server",
+          "--single-node",
+          "--default-access-key",
+          "--default-bucket"
+        ],
+        "environment": {
+          "GARAGE_DEFAULT_ACCESS_KEY": "${SHIPSEED_AWS_ACCESS_KEY_ID:-shipaccesskey}",
+          "GARAGE_DEFAULT_SECRET_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}",
+          "GARAGE_DEFAULT_BUCKET": "${SHIPSEED_AWS_BUCKET:-local}",
+          "GARAGE_RPC_SECRET": "${SHIPSEED_GARAGE_RPC_SECRET:?SHIPSEED_GARAGE_RPC_SECRET is required in .env.production}",
+          "GARAGE_ADMIN_TOKEN": "${SHIPSEED_GARAGE_ADMIN_TOKEN:?SHIPSEED_GARAGE_ADMIN_TOKEN is required in .env.production}"
+        },
+        "volumes": [
+          "garage-shipseed_data:/data",
+          "garage-shipseed_meta:/meta"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "/garage",
+            "status"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 12,
+          "start_period": "10s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_AWS_ENDPOINT": "http://shiphostname:3900",
+        "SHIPSEED_AWS_USE_PATH_STYLE_ENDPOINT": "true",
+        "SHIPSEED_AWS_DEFAULT_REGION": "garage",
+        "SHIPSEED_AWS_ACCESS_KEY_ID": "${SHIPSEED_AWS_ACCESS_KEY_ID:-shipaccesskey}",
+        "SHIPSEED_AWS_SECRET_ACCESS_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}",
+        "SHIPSEED_AWS_BUCKET": "${SHIPSEED_AWS_BUCKET:-local}"
+      }
+    }
+  },
+  "seaweedfs": {
+    "group": "storage",
+    "label": "SeaweedFS",
+    "profile": {
+      "compose": {
+        "expose": [
+          8333,
+          8888
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM ghcr.io/chrislusf/seaweedfs:4.47\nRUN apk upgrade --no-cache\n"
+        },
+        "entrypoint": [
+          "/bin/sh",
+          "-c"
+        ],
+        "command": [
+          "mkdir -p /etc/seaweedfs && ACCESS_KEY_ESC=$$(printf '%s' \"$$AWS_ACCESS_KEY_ID\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g') && SECRET_KEY_ESC=$$(printf '%s' \"$$AWS_SECRET_ACCESS_KEY\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g') && printf '{\"identities\":[{\"name\":\"ship\",\"credentials\":[{\"accessKey\":\"%s\",\"secretKey\":\"%s\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}' \"$$ACCESS_KEY_ESC\" \"$$SECRET_KEY_ESC\" > /etc/seaweedfs/s3_identity.json && exec weed server -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3_identity.json -dir=/data"
+        ],
+        "environment": {
+          "AWS_ACCESS_KEY_ID": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+          "AWS_SECRET_ACCESS_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}"
+        },
+        "volumes": [
+          "seaweedfs-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && wget -q -O /dev/null http://127.0.0.1:8888/readyz"
+          ],
+          "interval": "10s",
+          "timeout": "5s",
+          "retries": 10,
+          "start_period": "10s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_AWS_ENDPOINT": "http://shiphostname:8333",
+        "SHIPSEED_AWS_USE_PATH_STYLE_ENDPOINT": "true",
+        "SHIPSEED_AWS_DEFAULT_REGION": "us-east-1",
+        "SHIPSEED_AWS_ACCESS_KEY_ID": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+        "SHIPSEED_AWS_SECRET_ACCESS_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}",
+        "SHIPSEED_AWS_BUCKET": "${SHIPSEED_AWS_BUCKET:-local}"
+      }
+    }
+  },
+  "rustfs": {
+    "group": "storage",
+    "label": "RustFS",
+    "profile": {
+      "compose": {
+        "image": "rustfs/rustfs:1.0.6",
+        "expose": [
+          9000
+        ],
+        "environment": {
+          "RUSTFS_ACCESS_KEY": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+          "RUSTFS_SECRET_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}"
+        },
+        "volumes": [
+          "rustfs-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "curl",
+            "-f",
+            "http://127.0.0.1:9000/health"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 12,
+          "start_period": "10s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_AWS_ENDPOINT": "http://shiphostname:9000",
+        "SHIPSEED_AWS_USE_PATH_STYLE_ENDPOINT": "true",
+        "SHIPSEED_AWS_DEFAULT_REGION": "us-east-1",
+        "SHIPSEED_AWS_ACCESS_KEY_ID": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+        "SHIPSEED_AWS_SECRET_ACCESS_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}",
+        "SHIPSEED_AWS_BUCKET": "${SHIPSEED_AWS_BUCKET:-local}"
+      }
+    }
+  },
+  "silo": {
+    "group": "storage",
+    "label": "Silo",
+    "profile": {
+      "compose": {
+        "image": "pgsty/silo:RELEASE.2026-11-12T00-00-00Z",
+        "expose": [
+          9000,
+          9001
+        ],
+        "command": [
+          "server",
+          "/data",
+          "--console-address",
+          ":9001"
+        ],
+        "environment": {
+          "MINIO_ROOT_USER": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+          "MINIO_ROOT_PASSWORD": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}"
+        },
+        "volumes": [
+          "silo-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "/usr/bin/silo",
+            "healthcheck",
+            "live"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 12,
+          "start_period": "10s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_AWS_ENDPOINT": "http://shiphostname:9000",
+        "SHIPSEED_AWS_USE_PATH_STYLE_ENDPOINT": "true",
+        "SHIPSEED_AWS_DEFAULT_REGION": "us-east-1",
+        "SHIPSEED_AWS_ACCESS_KEY_ID": "${SHIPSEED_AWS_ACCESS_KEY_ID:-ship}",
+        "SHIPSEED_AWS_SECRET_ACCESS_KEY": "${SHIPSEED_AWS_SECRET_ACCESS_KEY:?SHIPSEED_AWS_SECRET_ACCESS_KEY is required in .env.production}",
+        "SHIPSEED_AWS_BUCKET": "${SHIPSEED_AWS_BUCKET:-local}"
+      }
+    }
+  },
+  "mariadb": {
+    "group": "database",
+    "label": "MariaDB",
+    "profile": {
+      "compose": {
+        "image": "mariadb:13.0",
+        "environment": {
+          "MARIADB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+          "MARIADB_USER": "${SHIPSEED_DB_USERNAME:-app}",
+          "MARIADB_PASSWORD": "${SHIPSEED_DB_PASSWORD:?set a real value in .env.production}",
+          "MARIADB_ROOT_PASSWORD": "${SHIPSEED_DB_ROOT_PASSWORD:?set a real value in .env.production}"
+        },
+        "volumes": [
+          "mariadb-shipseed_data:/var/lib/mysql"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "healthcheck.sh",
+            "--connect",
+            "--innodb_initialized"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 5
+        },
+        "expose": [
+          3306
+        ]
+      },
+      "environment": {
+        "SHIPSEED_DB_HOST": "shiphostname",
+        "SHIPSEED_DB_PORT": "3306",
+        "SHIPSEED_DB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+        "SHIPSEED_DB_USERNAME": "${SHIPSEED_DB_USERNAME:-app}",
+        "SHIPSEED_DB_PASSWORD": "${SHIPSEED_DB_PASSWORD:?set a real value in .env.production}"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec mariadb -u\"$MARIADB_USER\" -p\"$MARIADB_PASSWORD\" \"$MARIADB_DATABASE\""
+      ]
+    }
+  },
+  "mongodb": {
+    "group": "database",
+    "label": "MongoDB",
+    "profile": {
+      "compose": {
+        "environment": {
+          "MONGO_INITDB_DATABASE": "${SHIPSEED_MONGODB_DATABASE:-app}",
+          "MONGO_INITDB_ROOT_USERNAME": "root",
+          "MONGO_INITDB_ROOT_PASSWORD": "${SHIPSEED_MONGODB_ROOT_PASSWORD:?set a real value in .env.production}",
+          "SHIP_MONGO_USER": "${SHIPSEED_MONGODB_USERNAME:-app}",
+          "SHIP_MONGO_PASSWORD": "${SHIPSEED_MONGODB_PASSWORD:?set a real value in .env.production}",
+          "SHIP_MONGO_HOST": "shiphostname",
+          "SHIP_MONGO_MODE": "replica-set"
+        },
+        "volumes": [
+          "mongodb-shipseed_data:/data/db",
+          "mongodb-shipseed_config:/data/configdb"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "mongosh",
+            "--nodb",
+            "--quiet",
+            "/usr/local/share/ship-mongo-health.js"
+          ],
+          "interval": "5s",
+          "timeout": "10s",
+          "retries": 30,
+          "start_period": "30s"
+        },
+        "expose": [
+          27017
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile": "docker/ship/mongodb/Dockerfile"
+        },
+        "init": true
+      },
+      "environment": {
+        "SHIPSEED_MONGODB_DATABASE": "${SHIPSEED_MONGODB_DATABASE:-app}",
+        "SHIPSEED_MONGODB_HOST": "shiphostname",
+        "SHIPSEED_MONGODB_PORT": "27017",
+        "SHIPSEED_MONGODB_USERNAME": "${SHIPSEED_MONGODB_USERNAME:-app}",
+        "SHIPSEED_MONGODB_PASSWORD": "${SHIPSEED_MONGODB_PASSWORD:?SHIPSEED_MONGODB_PASSWORD is required in .env.production}"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec mongosh --host 127.0.0.1 -u \"$SHIP_MONGO_USER\" -p \"$SHIP_MONGO_PASSWORD\" --authenticationDatabase \"$MONGO_INITDB_DATABASE\" \"$MONGO_INITDB_DATABASE\""
+      ]
+    }
+  },
+  "sqlserver": {
+    "group": "database",
+    "label": "SQL Server",
+    "profile": {
+      "compose": {
+        "image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04",
+        "platform": "linux/amd64",
+        "entrypoint": [
+          "/bin/bash",
+          "-c",
+          "case \"$$(printf '%s' \"$$SHIP_MSSQL_USERNAME\" | tr '[:upper:]' '[:lower:]')\" in\n  sa) echo 'ship: DB_USERNAME is \"sa\", SQL Server'\"'\"'s built-in admin login (its password is DB_ROOT_PASSWORD). Pick a different username.' >&2; exit 1 ;;\nesac\n/opt/mssql/bin/launch_sqlservr.sh /opt/mssql/bin/sqlservr &\npid=$$!\n# launch_sqlservr.sh doesn't forward signals to its sqlservr child, so the stop signal goes to\n# SQL Server itself (the oldest sqlservr, which coordinates shutdown), not to the wrapper.\ntrap 'pkill -TERM -o -x sqlservr' TERM INT\nsql() { /opt/mssql-tools18/bin/sqlcmd -C -b -x -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" \"$$@\"; }\nlit() { printf '%s' \"$$1\" | sed \"s/'/''/g\"; }\nuntil sql -l 2 -Q 'SELECT 1' >/dev/null 2>&1; do\n  kill -0 $$pid 2>/dev/null || { echo 'ship: SQL Server exited during startup; see the log above (a weak DB_ROOT_PASSWORD is the usual cause).' >&2; exit 1; }\n  sleep 1\ndone\nif ! sql -Q \"SET NOCOUNT ON;\n  DECLARE @db sysname = N'$$(lit \"$$SHIP_MSSQL_DATABASE\")', @user sysname = N'$$(lit \"$$SHIP_MSSQL_USERNAME\")',\n    @pw nvarchar(128) = N'$$(lit \"$$SHIP_MSSQL_PASSWORD\")', @sql nvarchar(max);\n  IF DB_ID(@db) IS NULL BEGIN SET @sql = N'CREATE DATABASE ' + QUOTENAME(@db); EXEC (@sql); END;\n  IF SUSER_ID(@user) IS NULL BEGIN\n    SET @sql = N'CREATE LOGIN ' + QUOTENAME(@user) + N' WITH PASSWORD = ' + QUOTENAME(@pw, '''') + N', DEFAULT_DATABASE = ' + QUOTENAME(@db);\n    EXEC (@sql);\n  END;\n  IF IS_SRVROLEMEMBER('sysadmin', @user) = 0 BEGIN\n    SET @sql = N'USE ' + QUOTENAME(@db) + N'; IF USER_ID(' + QUOTENAME(@user, '''') + N') IS NULL CREATE USER '\n      + QUOTENAME(@user) + N' FOR LOGIN ' + QUOTENAME(@user) + N'; ALTER ROLE db_owner ADD MEMBER ' + QUOTENAME(@user) + N';';\n    EXEC (@sql);\n  END;\"; then\n  echo 'ship: could not create the app database or login; see the error above (a DB_PASSWORD that fails the password policy is the usual cause).' >&2\n  pkill -TERM -o -x sqlservr; wait $$pid; exit 1\nfi\nwait $$pid; status=$$?\n# A trapped signal interrupts the first wait; the second lets SQL Server finish shutting down.\nif kill -0 $$pid 2>/dev/null; then wait $$pid; status=$$?; fi\nexit $$status"
+        ],
+        "stop_grace_period": "30s",
+        "environment": {
+          "ACCEPT_EULA": "Y",
+          "MSSQL_PID": "${SHIPSEED_MSSQL_PID:-Developer}",
+          "MSSQL_SA_PASSWORD": "${SHIPSEED_DB_ROOT_PASSWORD:?set a real value in .env.production}",
+          "SHIP_MSSQL_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+          "SHIP_MSSQL_USERNAME": "${SHIPSEED_DB_USERNAME:-app}",
+          "SHIP_MSSQL_PASSWORD": "${SHIPSEED_DB_PASSWORD:?set a real value in .env.production}"
+        },
+        "volumes": [
+          "sqlserver-shipseed_data:/var/opt/mssql"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "/opt/mssql-tools18/bin/sqlcmd -C -l 2 -S localhost -U \"$$SHIP_MSSQL_USERNAME\" -P \"$$SHIP_MSSQL_PASSWORD\" -d \"$$SHIP_MSSQL_DATABASE\" -Q \"SELECT 1\" >/dev/null"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 20,
+          "start_period": "20s"
+        },
+        "expose": [
+          1433
+        ]
+      },
+      "environment": {
+        "SHIPSEED_DB_HOST": "shiphostname",
+        "SHIPSEED_DB_PORT": "1433",
+        "SHIPSEED_DB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
+        "SHIPSEED_DB_USERNAME": "${SHIPSEED_DB_USERNAME:-app}",
+        "SHIPSEED_DB_PASSWORD": "${SHIPSEED_DB_PASSWORD:?set a real value in .env.production}"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U \"$SHIP_MSSQL_USERNAME\" -P \"$SHIP_MSSQL_PASSWORD\" -d \"$SHIP_MSSQL_DATABASE\""
+      ]
+    }
+  },
+  "valkey": {
+    "group": "cache",
+    "label": "Valkey (Redis-compatible)",
+    "profile": {
+      "compose": {
+        "image": "valkey/valkey:9.2.0-alpine",
+        "command": [
+          "valkey-server",
+          "--save",
+          "60 1"
+        ],
+        "volumes": [
+          "valkey-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "valkey-cli",
+            "ping"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 5
+        },
+        "expose": [
+          6379
+        ]
+      },
+      "environment": {
+        "SHIPSEED_REDIS_HOST": "shiphostname",
+        "SHIPSEED_REDIS_PORT": "6379",
+        "SHIPSEED_REDIS_URL": "redis://shiphostname:6379/0"
+      }
+    }
+  },
+  "memcached": {
+    "group": "cache",
+    "label": "Memcached (cache only)",
+    "profile": {
+      "compose": {
+        "image": "memcached:1.6.45-alpine",
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "echo version | nc -w 2 127.0.0.1 11211 | grep -q \"^VERSION\""
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 5
+        },
+        "expose": [
+          11211
+        ]
+      },
+      "environment": {
+        "SHIPSEED_MEMCACHED_HOST": "shiphostname",
+        "SHIPSEED_MEMCACHED_PORT": "11211"
+      }
+    }
+  },
+  "elasticsearch": {
+    "group": "search",
+    "label": "Elasticsearch",
+    "profile": {
+      "compose": {
+        "environment": {
+          "discovery.type": "single-node",
+          "xpack.security.enabled": "true",
+          "xpack.security.http.ssl.enabled": "false",
+          "xpack.security.transport.ssl.enabled": "false",
+          "ELASTIC_PASSWORD": "${SHIPSEED_ELASTICSEARCH_PASSWORD:?set a real value in .env.production}"
+        },
+        "volumes": [
+          "elasticsearch-shipseed_data:/usr/share/elasticsearch/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "curl -fsS -u \"elastic:$$ELASTIC_PASSWORD\" \"http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s\" >/dev/null"
+          ],
+          "interval": "10s",
+          "timeout": "10s",
+          "retries": 12,
+          "start_period": "30s"
+        },
+        "expose": [
+          9200
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM docker.elastic.co/elasticsearch/elasticsearch:9.5.7\nUSER root\nRUN microdnf -y upgrade && microdnf clean all\nUSER 1000:0\n"
+        }
+      },
+      "environment": {
+        "SHIPSEED_ELASTICSEARCH_HOST": "http://shiphostname:9200",
+        "SHIPSEED_ELASTICSEARCH_USERNAME": "elastic",
+        "SHIPSEED_ELASTICSEARCH_PASSWORD": "${SHIPSEED_ELASTICSEARCH_PASSWORD:?set a real value in .env.production}"
+      }
+    }
+  },
+  "typesense": {
+    "group": "search",
+    "label": "Typesense",
+    "profile": {
+      "compose": {
+        "environment": {
+          "TYPESENSE_API_KEY": "${SHIPSEED_TYPESENSE_API_KEY:?set a real value in .env.production}",
+          "TYPESENSE_DATA_DIR": "/data"
+        },
+        "volumes": [
+          "typesense-shipseed_data:/data"
+        ],
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "bash",
+            "-c",
+            "exec 3<>/dev/tcp/127.0.0.1/8108 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q '\"ok\":true' <&3"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 12
+        },
+        "expose": [
+          8108
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM typesense/typesense:30.2\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && rm -rf /var/lib/apt/lists/*\n"
+        }
+      },
+      "environment": {
+        "SHIPSEED_TYPESENSE_HOST": "shiphostname",
+        "SHIPSEED_TYPESENSE_PORT": "8108",
+        "SHIPSEED_TYPESENSE_PROTOCOL": "http",
+        "SHIPSEED_TYPESENSE_API_KEY": "${SHIPSEED_TYPESENSE_API_KEY:?set a real value in .env.production}"
+      }
+    }
+  },
+  "centrifugo": {
+    "group": "broadcasting",
+    "label": "Centrifugo (WebSockets, any framework)",
+    "profile": {
+      "compose": {
+        "image": "centrifugo/centrifugo:v6.10.3",
+        "environment": {
+          "CENTRIFUGO_HTTP_API_KEY": "${SHIPSEED_CENTRIFUGO_API_KEY:?set a real value in .env.production}",
+          "CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY": "${SHIPSEED_CENTRIFUGO_TOKEN_SECRET:?set a real value in .env.production}",
+          "CENTRIFUGO_CLIENT_ALLOWED_ORIGINS": "${SHIPSEED_CENTRIFUGO_ALLOWED_ORIGINS:?set a real value in .env.production}",
+          "CENTRIFUGO_HEALTH_ENABLED": "true",
+          "CENTRIFUGO_ENGINE_TYPE": "${SHIPSEED_CENTRIFUGO_ENGINE:-memory}",
+          "CENTRIFUGO_ENGINE_REDIS_ADDRESS": "${SHIPSEED_CENTRIFUGO_REDIS_ADDRESS:-}"
+        },
+        "healthcheck": {
+          "test": [
+            "CMD",
+            "wget",
+            "-qO-",
+            "http://127.0.0.1:8000/health"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 5
+        }
+      },
+      "environment": {
+        "SHIPSEED_CENTRIFUGO_URL": "http://shiphostname:8000",
+        "SHIPSEED_CENTRIFUGO_API_KEY": "${SHIPSEED_CENTRIFUGO_API_KEY:?set a real value in .env.production}",
+        "SHIPSEED_CENTRIFUGO_TOKEN_SECRET": "${SHIPSEED_CENTRIFUGO_TOKEN_SECRET:?set a real value in .env.production}",
+        "SHIPSEED_VITE_CENTRIFUGO_URL": "ws://localhost:${SHIPSEED_CENTRIFUGO_PORT:-8001}/connection/websocket"
+      },
+      "http": [
+        {
+          "port": 8000,
+          "role": "websocket",
+          "health": "/health",
+          "urlSetting": "SHIPSEED_VITE_CENTRIFUGO_URL"
+        }
+      ]
+    }
+  },
+  "clickhouse": {
+    "group": "database",
+    "label": "ClickHouse",
+    "profile": {
+      "compose": {
+        "image": "clickhouse/clickhouse-server:26.8",
+        "expose": [
+          8123,
+          9000
+        ],
+        "environment": {
+          "CLICKHOUSE_DB": "${SHIPSEED_CLICKHOUSE_DB:-analytics}",
+          "CLICKHOUSE_USER": "${SHIPSEED_CLICKHOUSE_USER:-ship}",
+          "CLICKHOUSE_PASSWORD": "${SHIPSEED_CLICKHOUSE_PASSWORD:?Set SHIPSEED_CLICKHOUSE_PASSWORD in .env.production}"
+        },
+        "volumes": [
+          "clickhouse-shipseed_data:/var/lib/clickhouse"
+        ],
+        "ulimits": {
+          "nofile": {
+            "soft": 262144,
+            "hard": 262144
+          }
+        },
+        "healthcheck": {
+          "test": [
+            "CMD-SHELL",
+            "exec clickhouse-client --host 127.0.0.1 --database \"$$CLICKHOUSE_DB\" --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"
+          ],
+          "interval": "5s",
+          "timeout": "5s",
+          "retries": 20,
+          "start_period": "20s"
+        }
+      },
+      "environment": {
+        "SHIPSEED_CLICKHOUSE_DB": "${SHIPSEED_CLICKHOUSE_DB:-analytics}",
+        "SHIPSEED_CLICKHOUSE_USER": "${SHIPSEED_CLICKHOUSE_USER:-ship}",
+        "SHIPSEED_CLICKHOUSE_PASSWORD": "${SHIPSEED_CLICKHOUSE_PASSWORD:?Set SHIPSEED_CLICKHOUSE_PASSWORD in .env.production}",
+        "SHIPSEED_CLICKHOUSE_HOST": "shiphostname",
+        "SHIPSEED_CLICKHOUSE_PORT": "9000",
+        "SHIPSEED_CLICKHOUSE_HTTP_URL": "http://shiphostname:8123"
+      },
+      "shell": [
+        "sh",
+        "-c",
+        "exec clickhouse-client --host 127.0.0.1 --database \"$CLICKHOUSE_DB\" --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\""
+      ]
+    }
+  }
+}
