@@ -50,15 +50,22 @@ func Build(config Config) (*Plan, error) {
 		}
 		services[name] = model
 	}
+	networks := map[string]any{"shared": map[string]any{"name": config.Network, "external": true}}
 	if config.Proxy.Provider != "none" {
-		model, err := plan.proxy(config)
+		model, acme, err := plan.proxy(config)
 		if err != nil {
 			return nil, err
 		}
 		services[ProxyName] = model
+		if acme != nil {
+			services[acmeService] = acme
+			networks["default"] = map[string]any{}
+		}
 	}
 	for _, service := range services {
-		service["networks"] = []string{"shared"}
+		if _, found := service["networks"]; !found {
+			service["networks"] = []string{"shared"}
+		}
 		service["restart"] = "unless-stopped"
 		if mounts, ok := service["volumes"].([]any); ok {
 			for _, mount := range mounts {
@@ -71,7 +78,7 @@ func Build(config Config) (*Plan, error) {
 	}
 	model := map[string]any{
 		"name": config.Name, "services": services,
-		"networks": map[string]any{"shared": map[string]any{"name": config.Network, "external": true}},
+		"networks": networks,
 	}
 	if len(volumes) > 0 {
 		model["volumes"] = volumes

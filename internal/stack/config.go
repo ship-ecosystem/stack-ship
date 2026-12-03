@@ -179,9 +179,6 @@ func (r Route) Validate(proxy Proxy) error {
 	switch r.TLS {
 	case "off", "files":
 	case "public":
-		if proxy.Provider == "nginx" {
-			return fmt.Errorf("%s: NGINX requires certificate files; set TLS mode to files", r.Host)
-		}
 		if proxy.Bind != "0.0.0.0" || proxy.HTTPPort != 80 || proxy.HTTPSPort != 443 {
 			return fmt.Errorf("%s: public TLS requires --bind 0.0.0.0 and host ports 80 and 443", r.Host)
 		}

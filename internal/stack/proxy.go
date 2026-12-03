@@ -2,19 +2,33 @@ package stack
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 )
 
-const certsDir = "./certs:/etc/ship-stack/certs:ro"
+const (
+	certsDir             = "./certs:/etc/ship-stack/certs:ro"
+	letsencryptDirectory = "https://acme-v02.api.letsencrypt.org/directory"
+	acmeService          = "ship_acme"
+	acmeWebroot          = "/var/www/ship-stack-acme"
+	acmeCertificates     = "/var/lib/ship-stack/published"
+)
 
-func (p *Plan) proxy(config Config) (map[string]any, error) {
+//go:embed certbot.sh
+var certbotScript []byte
+
+func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 	routes := slices.Clone(config.Routes)
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.Host, b.Host) })
 	var http, https, files bool
+	var domains []string
 	for _, route := range routes {
+		if route.TLS == "public" {
+			domains = append(domains, route.Host)
+		}
 		http = http || route.TLS == "off" || route.TLS == "public"
 		https = https || route.TLS != "off"
 		files = files || route.TLS == "files"
@@ -27,6 +41,7 @@ func (p *Plan) proxy(config Config) (map[string]any, error) {
 		ports = append(ports, fmt.Sprintf("%s:%d:443", config.Proxy.Bind, config.Proxy.HTTPSPort))
 	}
 	model := map[string]any{"ports": ports}
+	var acme map[string]any
 	mounts := []any{}
 	if files {
 		mounts = append(mounts, certsDir)
@@ -35,17 +50,37 @@ func (p *Plan) proxy(config Config) (map[string]any, error) {
 	switch config.Proxy.Provider {
 	case "caddy":
 		model["image"] = "caddy:2-alpine"
-		p.Assets[path+"/Caddyfile"] = caddyConfig(routes)
+		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0)
 		mounts = append(mounts, "./"+path+"/Caddyfile:/etc/caddy/Caddyfile:ro", "proxy_data:/data", "proxy_config:/config")
 	case "nginx":
 		model["image"] = "nginx:1-alpine"
-		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https)
+		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https, domains)
 		mounts = append(mounts, "./"+path+"/default.conf:/etc/nginx/conf.d/default.conf:ro")
+		if len(domains) > 0 {
+			mounts = append(mounts, "proxy_acme_webroot:"+acmeWebroot+":ro", "proxy_acme_published:"+acmeCertificates+":ro")
+			model["healthcheck"] = map[string]any{
+				"test":     []string{"CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8180/"},
+				"interval": "2s", "timeout": "2s", "retries": 15,
+			}
+			p.Assets[path+"/certbot.sh"] = certbotScript
+			acme = map[string]any{
+				"image":      "certbot/certbot:v5.10.0",
+				"entrypoint": []string{"/bin/sh", "/opt/ship-stack/certbot.sh"},
+				"command":    append([]string{letsencryptDirectory}, domains...),
+				"depends_on": map[string]any{ProxyName: map[string]any{"condition": "service_healthy"}},
+				"networks":   []string{"default"},
+				"volumes": []any{
+					"./" + path + "/certbot.sh:/opt/ship-stack/certbot.sh:ro",
+					"proxy_acme_webroot:" + acmeWebroot, "proxy_acme_published:" + acmeCertificates,
+					"proxy_acme_state:/etc/letsencrypt",
+				},
+			}
+		}
 	case "traefik":
 		model["image"] = "traefik:v3"
 		static, dynamic, err := traefikConfig(routes)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p.Assets[path+"/traefik.yml"] = static
 		p.Assets[path+"/routes.yml"] = dynamic
@@ -59,8 +94,12 @@ func (p *Plan) proxy(config Config) (map[string]any, error) {
 			revision.Write(p.Assets[file])
 		}
 	}
-	model["labels"] = map[string]string{"io.ship.stack.routes": fmt.Sprintf("%x", revision.Sum(nil))}
-	return model, nil
+	labels := map[string]string{"io.ship.stack.routes": fmt.Sprintf("%x", revision.Sum(nil))}
+	model["labels"] = labels
+	if acme != nil {
+		acme["labels"] = labels
+	}
+	return model, acme, nil
 }
 
 func backend(route Route) (scheme, address string) {
@@ -79,8 +118,11 @@ func certificate(host string) (string, string) {
 	return base + ".crt", base + ".key"
 }
 
-func caddyConfig(routes []Route) []byte {
+func caddyConfig(routes []Route, automatic bool) []byte {
 	var out strings.Builder
+	if automatic {
+		fmt.Fprintf(&out, "{\n\tacme_ca %s\n}\n\n", letsencryptDirectory)
+	}
 	for _, route := range routes {
 		site := route.Host
 		if route.TLS == "off" {
@@ -101,9 +143,17 @@ func caddyConfig(routes []Route) []byte {
 	return []byte(out.String())
 }
 
-func nginxConfig(routes []Route, http, https bool) []byte {
+func nginxConfig(routes []Route, http, https bool, domains []string) []byte {
 	var out strings.Builder
 	out.WriteString("map $http_upgrade $ship_connection {\n    default upgrade;\n    '' close;\n}\n")
+	if len(domains) > 0 {
+		out.WriteString("map $ssl_server_name $ship_certificate {\n    default /dev/null;\n")
+		for _, host := range domains {
+			fmt.Fprintf(&out, "    %s %s/%s.pem;\n", host, acmeCertificates, host)
+		}
+		out.WriteString("}\nssl_certificate_cache max=1000 inactive=20s valid=1m;\n")
+		out.WriteString("server { listen 127.0.0.1:8180; location / { return 200; } }\n")
+	}
 	if http {
 		out.WriteString("server { listen 80 default_server; server_name _; return 404; }\n")
 	}
@@ -111,10 +161,18 @@ func nginxConfig(routes []Route, http, https bool) []byte {
 		out.WriteString("server { listen 443 ssl default_server; ssl_reject_handshake on; }\n")
 	}
 	for _, route := range routes {
+		if route.TLS == "public" {
+			fmt.Fprintf(&out, "\nserver {\n    listen 80;\n    server_name %s;\n", route.Host)
+			fmt.Fprintf(&out, "    location ^~ /.well-known/acme-challenge/ { root %s; try_files $uri =404; }\n", acmeWebroot)
+			fmt.Fprintf(&out, "    location / { return 308 https://%s$request_uri; }\n}\n", route.Host)
+		}
 		out.WriteString("\nserver {\n")
-		if route.TLS == "off" {
+		switch route.TLS {
+		case "off":
 			out.WriteString("    listen 80;\n")
-		} else {
+		case "public":
+			out.WriteString("    listen 443 ssl;\n    ssl_certificate $ship_certificate;\n    ssl_certificate_key $ship_certificate;\n")
+		case "files":
 			crt, key := certificate(route.Host)
 			fmt.Fprintf(&out, "    listen 443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;\n", crt, key)
 		}
@@ -175,7 +233,7 @@ func traefikConfig(routes []Route) ([]byte, []byte, error) {
 	http := map[string]any{"routers": routers, "services": services}
 	if public {
 		static["certificatesResolvers"] = map[string]any{"ship": map[string]any{"acme": map[string]any{
-			"storage": "/acme/acme.json", "httpChallenge": map[string]string{"entryPoint": "web"},
+			"storage": "/acme/acme.json", "caServer": letsencryptDirectory, "httpChallenge": map[string]string{"entryPoint": "web"},
 		}}}
 		http["middlewares"] = map[string]any{"ship-https": map[string]any{"redirectScheme": map[string]any{"scheme": "https", "permanent": true}}}
 	}

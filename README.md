@@ -79,7 +79,7 @@ Each selected instance has a stable DNS name on the shared network and credentia
 | Provider | When to choose it |
 | --- | --- |
 | Caddy | The default recommendation. Automatic public HTTPS and a generated Caddyfile. |
-| NGINX | Teams that prefer NGINX server blocks and supply their own certificates. |
+| NGINX | Generated NGINX server blocks, with Certbot for automatic HTTPS. |
 | Traefik | File-based routing with optional automatic public HTTPS. |
 | None | Shared backing services only, or an existing reverse proxy. |
 
@@ -88,8 +88,20 @@ A route uses `HOST=SERVICE:PORT[,PROTOCOL[,TLS]]`. Protocol controls the upstrea
 TLS controls the public listener:
 
 - **`off`** serves plain HTTP and is the default. The proxy binds to `127.0.0.1` by default.
-- **`public`** obtains certificates for Caddy or Traefik. Bind with `--bind 0.0.0.0`, use ports 80 and 443, point public DNS to the host, and make those ports reachable for ACME.
+- **`public`** issues and renews Let's Encrypt certificates. Caddy and Traefik handle ACME directly. With NGINX, Ship Stack runs Certbot as `ship_acme` and NGINX serves the HTTP-01 challenge. Point public DNS to the host and make ports 80 and 443 reachable. The wizard offers to switch to the public listener, and unattended setup requires `--bind 0.0.0.0` with ports 80 and 443. Other routes on the same proxy use that listener too.
 - **`files`** loads `certs/<hostname>.crt` and `certs/<hostname>.key` for any of the three providers. The certificate and key belong on the host running the stack.
+
+For example, to put an existing app service called `api-web` behind NGINX with automatic TLS:
+
+```sh
+ship-stack init --no-interaction --proxy nginx --bind 0.0.0.0 \
+  --http-port 80 --https-port 443 --route api.example.com=api-web:3000,http,public
+ship-stack check
+ship-stack up
+ship-stack logs --follow ship_acme
+```
+
+Replace `api.example.com` with your public hostname. Certificate issuance continues after the containers start. NGINX starts serving HTTPS for the hostname when Certbot publishes the certificate and picks up renewals automatically. Keep the generated ACME volumes across deployments to retain issued certificates and renewal state. With Caddy and Traefik, check `ship-stack logs --follow ship-proxy`.
 
 Proxy-independent routes live in `ship-stack.json`. The generated files are under `docker/ship-stack/proxy/`. Set any provider-specific changes through the Compose override and mount your own config if needed.
 
@@ -120,7 +132,7 @@ go build -o bin/ship-stack ./cmd/ship-stack
 scripts/smoke.sh ./bin/ship-stack
 ```
 
-Unit tests exercise generation for every listed provider, connection settings, proxy rendering, and safe regeneration. With the Compose plugin installed, they also run `docker compose config` against the generated files. The smoke script needs a running Docker engine and registry access. It starts PostgreSQL, Redis, and SeaweedFS and serves a test app from a second Compose project through Caddy, NGINX, and Traefik. It verifies the connection exports, database role, cache, and retention of the network and volume after shutdown. Set `SHIP_STACK_SMOKE_PORT` if port 18080 is in use.
+Unit tests exercise generation for every listed provider, connection settings, proxy rendering, and safe regeneration. With the Compose plugin installed, they also run `docker compose config` against the generated files. The smoke script needs a running Docker engine and registry access. It starts two PostgreSQL instances plus Redis and SeaweedFS and serves a test app from a second Compose project through Caddy, NGINX, and Traefik. It verifies the connection exports, database role, cache, and retention of the network and volume after shutdown. Set `SHIP_STACK_SMOKE_PORT` if port 18080 is in use.
 
 To verify the wizard manually, make a temporary folder and run `ship-stack init` from it. Select providers from two groups, configure a Caddy route, go back once with Ctrl+U, confirm the review, then run `ship-stack check`. Run `init` again and press Ctrl+C before confirming to check that it preserves your saved choices.
 

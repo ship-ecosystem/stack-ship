@@ -390,23 +390,7 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 			}
 			return err
 		},
-		func() error {
-			options := []ui.Option{
-				{Key: "off", Label: "Off", Detail: "Plain HTTP listener"},
-				{Key: "public", Label: "Automatic public HTTPS", Detail: "Certificate issued via ACME"},
-				{Key: "files", Label: "Certificate files", Detail: "Provide .crt and .key in certs/"},
-			}
-			available := slices.DeleteFunc(options, func(option ui.Option) bool {
-				check := route
-				check.TLS = option.Key
-				return check.Validate(config.Proxy) != nil
-			})
-			mode, err := term.Select("Public TLS mode", "Choose how clients connect to the proxy for "+route.Host+".", available, route.TLS)
-			if err == nil {
-				route.TLS = mode
-			}
-			return err
-		},
+		func() error { return chooseTLS(term, &config.Proxy, &route) },
 	}
 	for position := 0; position < len(steps); {
 		err := steps[position]()
@@ -422,11 +406,57 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 	return route, nil
 }
 
+func chooseTLS(term *ui.Terminal, proxy *stack.Proxy, route *stack.Route) error {
+	options := []ui.Option{
+		{Key: "off", Label: "Off", Detail: "Plain HTTP listener"},
+		{Key: "public", Label: "Automatic TLS (Let's Encrypt)", Detail: "Issue and renew a public certificate"},
+		{Key: "files", Label: "Certificate files", Detail: "Provide .crt and .key in certs/"},
+	}
+	for {
+		mode, err := term.Select("Public TLS mode", "Choose how clients connect to the proxy for "+route.Host+".", options, route.TLS)
+		if err != nil {
+			return err
+		}
+		candidate := *route
+		candidate.TLS = mode
+		listener := *proxy
+		if mode == "public" {
+			listener.Bind, listener.HTTPPort, listener.HTTPSPort = "0.0.0.0", 80, 443
+		}
+		if err := candidate.Validate(listener); err != nil {
+			_, answer := term.Select("Choose a different TLS mode", err.Error(), []ui.Option{
+				{Key: "retry", Label: "Return to TLS options"},
+			}, "retry")
+			if answer != nil && !errors.Is(answer, ui.Back) {
+				return answer
+			}
+			continue
+		}
+		if listener != *proxy {
+			answer, err := term.Select("Use the public proxy listener?", "This exposes all proxy routes on host ports 80 and 443.", []ui.Option{
+				{Key: "change", Label: "Bind to all IPv4 interfaces", Detail: "Required for automatic public TLS"},
+				{Key: "keep", Label: "Keep the current listener", Detail: "Choose a different TLS mode"},
+			}, "keep")
+			if errors.Is(err, ui.Back) || answer == "keep" {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		*route, *proxy = candidate, listener
+		return nil
+	}
+}
+
 func previewLines(project *stack.Project) []string {
 	config := project.Config
 	lines := []string{
 		"Stack", "  Name      " + config.Name, "  Network   " + config.Network,
 		"  Proxy     " + config.Proxy.Provider,
+	}
+	if config.Proxy.Provider != "none" {
+		lines = append(lines, fmt.Sprintf("  Listener  %s · HTTP %d · HTTPS %d", config.Proxy.Bind, config.Proxy.HTTPPort, config.Proxy.HTTPSPort))
 	}
 	for _, group := range catalog.Groups {
 		var section []string
@@ -444,7 +474,7 @@ func previewLines(project *stack.Project) []string {
 	if len(config.Routes) > 0 {
 		lines = append(lines, "", "Proxy routes")
 		for _, route := range config.Routes {
-			lines = append(lines, fmt.Sprintf("  %s  →  %s:%d", stack.RouteURL(config.Proxy, route), route.Service, route.Port))
+			lines = append(lines, fmt.Sprintf("  %s  →  %s:%d  ·  TLS %s", stack.RouteURL(config.Proxy, route), route.Service, route.Port, route.TLS))
 		}
 	}
 	lines = append(lines, "", "Files to write or refresh")

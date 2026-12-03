@@ -262,9 +262,9 @@ func printSummary(term *ui.Terminal, config stack.Config) {
 		term.Section("Proxy routes")
 		rows := [][]string{}
 		for _, route := range config.Routes {
-			rows = append(rows, []string{stack.RouteURL(config.Proxy, route), fmt.Sprintf("%s:%d", route.Service, route.Port), route.Protocol})
+			rows = append(rows, []string{stack.RouteURL(config.Proxy, route), fmt.Sprintf("%s:%d", route.Service, route.Port), route.Protocol, route.TLS})
 		}
-		term.Table([]string{"Public URL", "Upstream", "Protocol"}, rows)
+		term.Table([]string{"Public URL", "Upstream", "Protocol", "TLS"}, rows)
 	}
 }
 
