@@ -171,7 +171,7 @@ The wizard asks whether to add a named instance. Choose its category, pick a pro
 
 ## Services
 
-Use these provider IDs with the repeatable `--service` option. `./ship services` lists the connection keys each provider supplies.
+Use these provider IDs with the repeatable `--service` option. The generated environment files list each selected service's connection keys.
 
 | Category | Provider IDs |
 | --- | --- |
@@ -356,13 +356,12 @@ When upgrading an existing stack, rerun init to move generated connection settin
 | --- | --- |
 | `./ship init` | Create or update the stack with the interactive wizard |
 | `./ship init --no-interaction` | Regenerate with saved choices and any supplied flags |
-| `./ship services` | Browse providers and their connection keys |
 | `./ship check` | Validate project configuration, environment, Compose, and proxy overrides |
 | `./ship tls export-ca --output dev-ca.pem` | Export the public development CA certificate after `up` |
-| `./ship doctor` | Inspect Docker, the external network, and container health |
+| `./ship doctor` | Inspect Docker, the external network, container health, and port mappings such as `127.0.0.1:8443->443/tcp`. Container-only ports appear as `5432/tcp`. |
 | `./ship up` | Create or adopt the Docker network, build stack images, and wait for services |
 | `./ship down` | Stop the stack and preserve its network and named volumes |
-| `./ship ps` | Show service state, health, and image names |
+| `./ship ps [OPTIONS] [SERVICE...]` | Show native Docker Compose output for the stack. Use `--all` for stopped containers or `--format json` for JSON. |
 | `./ship logs --follow SERVICE` | Follow one service's logs |
 | `./ship build` | Build the production images from saved settings |
 | `./ship release --tag 1.0.0` | Package a deployment for a Docker host |
@@ -396,7 +395,7 @@ The deployment bundle contains Compose configuration and images. Service data li
 | The development HTTPS port is in use | Run `./ship init --no-interaction --https-port 8443` or choose another free port. Include the port in local URLs. |
 | `check` rejects a proxy override | Read the provider and environment in the error. Review that environment's override together with the shared one, then rerun `./ship check`. |
 | Public HTTPS certificates are pending | Confirm that public DNS reaches the production proxy and ports 80 and 443 are reachable. Inspect the deployed proxy or Certbot logs. |
-| A service fails to become healthy | Start with `./ship ps`, then inspect `./ship logs --tail 100 SERVICE`. Use `./ship up --wait-timeout 300` when a service needs additional startup time. |
+| A service fails to become healthy | Start with `./ship doctor` or `./ship ps --all`, then inspect `./ship logs --tail 100 SERVICE`. Use `./ship up --wait-timeout 300` when a service needs additional startup time. |
 | A build fails | Open the private log path printed by Stack Ship, or run with `SHIP_BUILD_OUTPUT=full` to see the build output. |
 
 ## Development and testing

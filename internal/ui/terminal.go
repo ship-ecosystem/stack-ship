@@ -71,10 +71,6 @@ func (t *Terminal) Paint(text, code string) string {
 	return "\x1b[" + code + "m" + text + "\x1b[0m"
 }
 
-func (t *Terminal) Heading(text string) {
-	fmt.Fprintln(t.Output, t.Paint(text, "1;96"))
-}
-
 func (t *Terminal) Banner(title, detail string) {
 	fmt.Fprintln(t.Output, t.Paint("◆", "1;96")+" "+t.Paint(title, "1;96"))
 	if detail != "" {

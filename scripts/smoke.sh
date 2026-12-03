@@ -93,6 +93,13 @@ done
 compose() {
 	docker compose --project-directory "$stack" --env-file "$stack/.env" -f "$stack/docker-compose.generated.yml" "$@"
 }
+proxy_id=$(compose ps --all --quiet ship-proxy)
+[ -n "$proxy_id" ]
+[ "$(stack_cli ps --all --quiet ship-proxy)" = "$proxy_id" ]
+stack_cli doctor > "$tmp/doctor.txt"
+grep -Fq "127.0.0.1:$port->443/tcp" "$tmp/doctor.txt"
+grep -Eq '^[[:space:]]+postgres[[:space:]].*5432/tcp' "$tmp/doctor.txt"
+
 for database in postgres reporting; do
 	compose exec -T "$database" sh -ec '
 		PGPASSWORD="$SHIP_DB_PASSWORD" psql --host 127.0.0.1 --username "$SHIP_DB_USER" --dbname "$SHIP_DB_NAME" -Atc "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"

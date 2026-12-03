@@ -93,13 +93,6 @@ func run(ctx context.Context, args []string) error {
 		return initialize(ctx, dir, args)
 	case "tls":
 		return exportCA(ctx, dir, args)
-	case "services":
-		set := flags(command, "services")
-		if err := parse(set, args); err != nil {
-			return err
-		}
-		printCatalog(term)
-		return nil
 	case "check", "doctor", "up", "down", "ps", "logs", "build", "release":
 		return lifecycle(ctx, term, dir, command, args)
 	default:
@@ -364,22 +357,11 @@ func printProxyRoutes(term *ui.Terminal, config stack.Config, environments ...st
 	}
 }
 
-func printCatalog(term *ui.Terminal) {
-	term.Heading("Ship Stack · service catalog")
-	for _, group := range catalog.Groups {
-		var rows [][]string
-		for _, key := range catalog.Keys() {
-			provider, _ := catalog.Find(key)
-			if provider.Group == group.Key {
-				rows = append(rows, []string{key, provider.Label, strings.Join(catalog.ConnectionKeys(key), ", ")})
-			}
-		}
-		term.Section(group.Label)
-		term.Table([]string{"ID", "Provider", "Connection settings"}, rows)
-	}
-}
-
 func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args []string) error {
+	docker := stack.Docker{Dir: dir, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Progress: term.BuildProgress}
+	if action == "ps" {
+		return docker.Compose(ctx, append([]string{"ps"}, args...)...)
+	}
 	set := flags(action, action+" [OPTIONS]")
 	var wait int
 	var noBuild, noEnv bool
@@ -418,7 +400,6 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		}
 		return err
 	}
-	docker := stack.Docker{Dir: dir, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Progress: term.BuildProgress}
 	switch action {
 	case "check":
 		return check(ctx, term, project, docker)
@@ -489,10 +470,6 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 			return err
 		}
 		term.Status("Stopped. The shared network and data volumes are available.")
-	case "ps":
-		term.Banner("Ship Stack  /  Services", project.Config.Name)
-		_, err := showContainers(ctx, term, docker)
-		return err
 	case "logs":
 		term.Banner("Ship Stack  /  Logs", project.Config.Name)
 		return docker.Compose(ctx, append([]string{"logs"}, args...)...)

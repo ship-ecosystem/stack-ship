@@ -173,7 +173,7 @@ func (c Config) Validate() error {
 		}
 		prefixes[prefix] = name
 		if _, found := catalog.Find(provider); !found {
-			return fmt.Errorf("unknown provider %q for service %q; run ./ship services", provider, name)
+			return fmt.Errorf("unknown provider %q for service %q", provider, name)
 		}
 	}
 	switch c.Proxy.Provider {
@@ -284,7 +284,7 @@ func ParseService(value string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid service name %q", name)
 	}
 	if _, found := catalog.Find(provider); !found {
-		return "", "", fmt.Errorf("unknown provider %q; run ./ship services", provider)
+		return "", "", fmt.Errorf("unknown provider %q", provider)
 	}
 	return name, provider, nil
 }

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ship-ecosystem/stack-ship/internal/stack"
@@ -94,7 +96,31 @@ func printChecks(term *ui.Terminal, rows [][]string) {
 	})
 }
 
-type container struct{ Service, Name, State, Health, Image string }
+type container struct {
+	Service, Name, State, Health, Image string
+	Publishers                          []containerPort
+}
+
+type containerPort struct {
+	URL, Protocol             string
+	TargetPort, PublishedPort int
+}
+
+func formatPorts(ports []containerPort) string {
+	if len(ports) == 0 {
+		return "—"
+	}
+	entries := make([]string, 0, len(ports))
+	for _, port := range ports {
+		entry := fmt.Sprintf("%d/%s", port.TargetPort, port.Protocol)
+		if port.PublishedPort != 0 {
+			address := net.JoinHostPort(port.URL, strconv.Itoa(port.PublishedPort))
+			entry = address + "->" + entry
+		}
+		entries = append(entries, entry)
+	}
+	return strings.Join(entries, ", ")
+}
 
 func decodeContainers(data []byte) ([]container, error) {
 	var result []container
@@ -141,12 +167,12 @@ func showContainers(ctx context.Context, term *ui.Terminal, docker stack.Docker)
 		if health == "" {
 			health = "—"
 		}
-		rows = append(rows, []string{record.Service, state, health, singleLine(record.Image)})
+		rows = append(rows, []string{record.Service, state, health, formatPorts(record.Publishers), singleLine(record.Image)})
 		all = all && state == "running" && (health == "healthy" || health == "—")
 	}
 	for _, name := range strings.Fields(string(expected)) {
 		if !has[name] {
-			rows = append(rows, []string{name, "missing", "—", "—"})
+			rows = append(rows, []string{name, "missing", "—", "—", "—"})
 			all = false
 		}
 	}
@@ -154,7 +180,7 @@ func showContainers(ctx context.Context, term *ui.Terminal, docker stack.Docker)
 		term.Hint("No services found. Run ./ship up.")
 		return false, nil
 	}
-	term.StyledTable([]string{"Service", "State", "Health", "Image"}, rows, func(column int, value string) string {
+	term.StyledTable([]string{"Service", "State", "Health", "Ports", "Image"}, rows, func(column int, value string) string {
 		if column == 1 || column == 2 {
 			return stateColor(value)
 		}
