@@ -395,8 +395,11 @@ The deployment bundle contains Compose configuration and images. Service data li
 | The development HTTPS port is in use | Run `./ship init --no-interaction --https-port 8443` or choose another free port. Include the port in local URLs. |
 | `check` rejects a proxy override | Read the provider and environment in the error. Review that environment's override together with the shared one, then rerun `./ship check`. |
 | Public HTTPS certificates are pending | Confirm that public DNS reaches the production proxy and ports 80 and 443 are reachable. Inspect the deployed proxy or Certbot logs. |
+| Elasticsearch stays unhealthy and the logs report a disk watermark | Check free space on the Docker data disk. Free or add space and retry. When upgrading, rerun `./ship init --no-interaction` to apply the development disk settings. |
 | A service fails to become healthy | Start with `./ship doctor` or `./ship ps --all`, then inspect `./ship logs --tail 100 SERVICE`. Use `./ship up --wait-timeout 300` when a service needs additional startup time. |
 | A build fails | Open the private log path printed by Stack Ship, or run with `SHIP_BUILD_OUTPUT=full` to see the build output. |
+
+For Elasticsearch in development, Stack Ship caps the free space required at the low, high, and flood-stage watermarks at 10 GiB, 8 GiB, and 5 GiB. Elasticsearch still applies its percentage thresholds when they require less space. Production releases use Elasticsearch's defaults. [Elasticsearch disk allocation settings](https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/cluster-level-shard-allocation-routing-settings#disk-based-shard-allocation)
 
 ## Development and testing
 

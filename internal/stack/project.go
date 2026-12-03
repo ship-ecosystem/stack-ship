@@ -47,7 +47,7 @@ func Prepare(dir string, config Config) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	production, err := buildPlan(config.ForEnvironment(Production))
+	production, err := buildPlan(config, Production)
 	if err != nil {
 		return nil, err
 	}

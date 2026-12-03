@@ -44,10 +44,11 @@ func Build(config Config) (*Plan, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	return buildPlan(config.ForEnvironment(Development))
+	return buildPlan(config, Development)
 }
 
-func buildPlan(config Config) (*Plan, error) {
+func buildPlan(config Config, profile string) (*Plan, error) {
+	config = config.ForEnvironment(profile)
 	plan := &Plan{
 		Assets: map[string][]byte{}, Settings: map[string]Setting{},
 		Connections: map[string]map[string]string{},
@@ -64,7 +65,7 @@ func buildPlan(config Config) (*Plan, error) {
 	for _, name := range ServiceNames(config) {
 		key := config.Services[name]
 		provider, _ := catalog.Find(key)
-		model, err := plan.service(config, name, key, provider)
+		model, err := plan.service(config, profile, name, key, provider)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +130,7 @@ func envPrefix(name string) string {
 	return "STACK_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
 }
 
-func (p *Plan) service(config Config, name, key string, provider catalog.Provider) (map[string]any, error) {
+func (p *Plan) service(config Config, profile, name, key string, provider catalog.Provider) (map[string]any, error) {
 	path := AssetsDir + "/" + name
 	connection := map[string]string{}
 	for _, field := range catalog.ConnectionKeys(key) {
@@ -170,6 +171,14 @@ func (p *Plan) service(config Config, name, key string, provider catalog.Provide
 	case "mongodb":
 		// A standalone instance speaks the same endpoint to all app projects.
 		environment["SHIP_MONGO_MODE"] = "standalone"
+	case "elasticsearch":
+		if profile == Development {
+			// Docker volumes on a shared workstation disk can have enough space for
+			// local work even when the default percentage watermarks are exceeded.
+			environment["cluster.routing.allocation.disk.watermark.low.max_headroom"] = "10gb"
+			environment["cluster.routing.allocation.disk.watermark.high.max_headroom"] = "8gb"
+			environment["cluster.routing.allocation.disk.watermark.flood_stage.max_headroom"] = "5gb"
+		}
 	case "playwright":
 		connection["PLAYWRIGHT_BASE_URL"] = "${SHIPSEED_PLAYWRIGHT_BASE_URL:-}"
 	case "mercure":

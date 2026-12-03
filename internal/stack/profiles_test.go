@@ -92,7 +92,7 @@ func TestProductionKeepsTraefikRouterIDs(t *testing.T) {
 		{Service: "api", Port: 80, Protocol: "http", Development: &Endpoint{Host: "api.localhost", TLS: "local"}},
 		{Service: "site", Port: 80, Protocol: "http", Development: &Endpoint{Host: "site.localhost", TLS: "local"}, Production: &Endpoint{Host: "site.example.com", TLS: "public"}},
 	}
-	production, err := buildPlan(config.ForEnvironment(Production))
+	production, err := buildPlan(config, Production)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +103,27 @@ func TestProductionKeepsTraefikRouterIDs(t *testing.T) {
 	config.Routes[1].Production.TLS = "local"
 	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "production:") {
 		t.Fatalf("production accepted local TLS: %v", err)
+	}
+}
+
+func TestElasticsearchDiskHeadroomOnlyAppliesToDevelopment(t *testing.T) {
+	dir := t.TempDir()
+	config := ForDirectory(dir)
+	config.Services["search"] = "elasticsearch"
+	project, err := Prepare(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"low": "10gb", "high": "8gb", "flood_stage": "5gb",
+	} {
+		setting := "cluster.routing.allocation.disk.watermark." + key + ".max_headroom"
+		if !bytes.Contains(project.Plan.Compose, []byte(setting+": "+value)) {
+			t.Errorf("development is missing Elasticsearch setting %s=%s", setting, value)
+		}
+		if bytes.Contains(project.productionPlan.Compose, []byte(setting)) {
+			t.Errorf("production unexpectedly overrides Elasticsearch setting %s", setting)
+		}
 	}
 }
 
