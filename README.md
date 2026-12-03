@@ -1,20 +1,66 @@
-# Ship Stack
+# Stack Ship
 
-Shared Docker Compose infrastructure for applications that ship independently. Run one database, cache, object store, or reverse proxy for applications built with PHP Ship, JavaScript Ship, Python Ship, Ruby Ship, or any other stack that can join a Docker network.
+[![Quality and Compose integration](https://github.com/ship-ecosystem/stack-ship/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ship-ecosystem/stack-ship/actions/workflows/ci.yml)
 
-## Install
+Stack Ship manages shared Docker Compose infrastructure for applications that deploy independently. Run databases, caches, object storage, and a reverse proxy in one project. Your [PHP](https://github.com/ship-ecosystem/php-ship), [JavaScript](https://github.com/ship-ecosystem/js-ship), [Python](https://github.com/ship-ecosystem/python-ship), and [Ruby](https://github.com/ship-ecosystem/ruby-ship) projects can use the same infrastructure over an external Docker network.
 
-On Linux or macOS, run the installer from the parent directory where you want the shared stack. Set `INSTALL_URL` to the `install.sh` asset URL from a Ship Stack release. The installer verifies the archive against the release's SHA-256 manifest, creates the directory selected by `-o`, and installs the Ship Stack executable as `ship` inside it. Use `--version vX.Y.Z` to pin a release.
+- [Requirements](#requirements)
+- [Install and start](#install-and-start)
+- [Services](#services)
+- [Connect an app](#connect-an-app)
+- [Proxy options and overrides](#proxy-options)
+- [Stack files and commands](#stack-files-and-commands)
+- [Build and release](#build-and-release)
+- [Troubleshooting](#troubleshooting)
+- [Development and testing](#development-and-testing)
+
+The stack owns its Compose project, network setup, and service volumes. Each app can run its own `up`, `down`, and `release` commands. Backing services are reachable on the shared network by their Compose service names. The stack publishes host ports for the configured proxy listeners.
+
+```mermaid
+flowchart LR
+    Browser --> Proxy[Reverse proxy]
+    Proxy --> API[API app]
+    Proxy --> Site[Website app]
+    API --> DB[(Shared database)]
+    Site --> Cache[(Shared cache)]
+    subgraph shared[Shared Docker network]
+        Proxy
+        API
+        Site
+        DB
+        Cache
+    end
+```
+
+## Requirements
+
+- Docker Engine or Docker Desktop with Linux containers and a Compose plugin that supports `--progress` and `up --wait`.
+- Docker Buildx to resolve registry image digests when packaging a production release.
+- Registry access on the build machine. If a release references registry images by digest, the deployment host also needs access to pull those images.
+- `curl`, `tar`, and `sha256sum` or `shasum` for installation on Linux or macOS. Go 1.26 or newer is required for builds from source.
+
+## Install and start
+
+On Linux or macOS, run the installer from the parent directory where you want the stack. Use the `install.sh` asset from a [tagged Stack Ship release](https://github.com/ship-ecosystem/stack-ship/releases).
 
 ```sh
+INSTALL_URL=https://github.com/ship-ecosystem/stack-ship/releases/latest/download/install.sh
 curl -fsSL "$INSTALL_URL" | sh -s -- -o application_stack
 ```
 
-On Windows, extract `ship.exe` from the matching release archive into your project folder and run `./ship.exe` from PowerShell. Use Docker Engine or Docker Desktop with Linux containers and a Compose plugin that supports `--progress` and `up --wait`. The installed executable looks for project files beside itself, even when invoked from a different working directory.
+The installer verifies the archive checksum, creates `application_stack`, and places the `ship` executable inside it. Add `--version vX.Y.Z` to select a release. Rerun the installer with the same `-o` to update the executable and keep the project configuration. On Windows, extract `ship.exe` from the matching release archive into your project folder and run `./ship.exe` in PowerShell.
 
-## Start a stack
+You can also build the executable from this repository.
 
-Enter the folder created by the installer and run `init` to generate the Compose, environment, and other stack files there.
+```sh
+git clone https://github.com/ship-ecosystem/stack-ship.git
+mkdir application_stack
+cd stack-ship
+go build -o ../application_stack/ship ./cmd/ship-stack
+cd ..
+```
+
+Run `init` from the stack directory to generate Compose files, environment files, and service configuration beside the executable. Stack Ship also resolves project paths from the executable's location when you invoke it from another directory.
 
 ```sh
 cd application_stack
@@ -25,7 +71,9 @@ cd application_stack
 
 The wizard groups providers by category and previews the services, routes, and files before saving. Use the arrow keys to move, Space to toggle providers, Enter to confirm, Ctrl+U to go back, and Ctrl+C to cancel. Use `--plain` for numbered prompts or set `NO_COLOR=1` to turn off color. The wizard reopens with saved choices when run again.
 
-This unattended setup creates a database, cache, and object store plus a proxy that maps four local hostnames to four app services. Set each upstream port to the **container** port that app actually serves.
+### Unattended setup
+
+For a fresh stack directory, this example creates a database, cache, and object store plus a proxy that maps four local hostnames to four app services. Set each upstream port to the container port that app serves.
 
 ```sh
 ./ship init --no-interaction --name acme-infra --network acme-shared \
@@ -41,6 +89,23 @@ This unattended setup creates a database, cache, and object store plus a proxy t
 
 The wizard asks whether to add a named instance. Choose its category, pick a provider, and enter a name such as `reporting`. You can repeat this for several PostgreSQL instances. On reruns, use the checklist to keep or remove saved instances. In unattended setup, use `--service reporting=postgres`. When re-running unattended init, supplying any `--service` replaces the service list, and supplying any `--route` replaces the route list. Omitted lists retain their saved values.
 
+## Services
+
+Use these provider IDs with the repeatable `--service` option. `./ship services` lists the connection keys each provider supplies.
+
+| Category | Provider IDs |
+| --- | --- |
+| Databases | `postgres`, `mysql`, `mariadb`, `mongodb`, `sqlserver`, `clickhouse` |
+| Cache | `redis`, `valkey`, `memcached` |
+| Object storage | `garage`, `seaweedfs`, `rustfs`, `silo` |
+| Search | `meilisearch`, `elasticsearch`, `typesense` |
+| Message broker | `rabbitmq` |
+| Real-time messaging | `mercure`, `centrifugo` |
+| Mail capture | `mailpit` |
+| Browser testing | `selenium`, `playwright` |
+
+For example, `--service postgres --service reporting=postgres` creates two independent PostgreSQL services named `postgres` and `reporting`. Each has its own connection settings and data volume. Select images that support the deployment host's architecture.
+
 ## Connect an app
 
 In each app's `ship.json`, add the name of the shared network and use a unique Compose name for the HTTP service on it. For example, an Express app using `app` as its HTTP service can merge this into its existing configuration.
@@ -55,6 +120,21 @@ In each app's `ship.json`, add the name of the shared network and use a unique C
 ```
 
 For PHP with a separate web server, give that HTTP service its own name and target it in the route. For any app, use its actual service and port from its generated Compose file or the `http` entries in its `release.json`. Ship attaches the app and HTTP services to external networks. A worker without an HTTP endpoint that needs shared backing services may require a Compose override to attach it to the same network.
+
+An app using Docker Compose directly can join the same external network. Give the app a unique network alias to use as its proxy upstream.
+
+```yaml
+services:
+  app:
+    image: example/api:1.0.0
+    networks:
+      shared:
+        aliases: [api-web]
+networks:
+  shared:
+    external: true
+    name: acme-shared
+```
 
 Deselect an app's bundled copy of a shared service if the app will use the stack's instance. After `init`, find each service's connection values in the grouped `CONNECT_<SERVICE>_` entries in `.env` or `.env.production`. Copy the settings your app needs and drop the prefix. For example, copy `CONNECT_POSTGRES_DB_HOST` as `DB_HOST`, or use `CONNECT_REPORTING_DB_HOST` for the reporting database. The suffixes follow the [Ship service connection contract](https://github.com/ship-ecosystem/spec/blob/main/docs/service-environment.md). Edit the `STACK_*` settings and rerun init to refresh the generated connection entries.
 
@@ -131,12 +211,26 @@ http:
 | `.env.example` and `.env.production.example` | Shareable templates with supported settings, grouped connection defaults, and blank credentials |
 | `ship` | Project-local Ship Stack executable, installed before `init` |
 | `docker-compose.override.yml` | Optional Compose overrides for the local stack |
+| `.gitignore` | Ignores the installed executable, private settings, certificates, and deployable releases |
+| `dist/ship/<tag>/` | Deployment bundle created by `release` |
 
 Rerun `./ship init` to update the generated files, or use `./ship init --no-interaction` to refresh them with the saved choices. Init preserves explicit private settings and marks settings as added, updated, kept, or removed in the report. The report masks credentials. Production credentials start with the local values so existing volumes continue to work, and you can set independent values in `.env.production`. To rotate a password for a running service, update it at the provider and change the application settings together.
 
 When upgrading an existing stack, rerun init to move generated connection settings into the main env files. Ship Stack removes the old exports it generated and preserves user-created files. The same rerun repairs legacy generated Garage RPC secrets while preserving the S3 key pair and Docker volumes. A stack with services in `ship-stack.json` also migrates its shared fields into `ship.json`. Keep private env files, TLS keys, and releases out of Git.
 
-`./ship check` validates the config, environment, generated files, and effective Compose settings. `./ship doctor` adds Docker version, network, container state, and health information. Use `ps` for the service table and `logs --follow` for log output. `up` creates or adopts the external Docker bridge and waits for services. `down` stops containers and preserves the network and named volumes.
+| Command | Purpose |
+| --- | --- |
+| `./ship init` | Create or update the stack with the interactive wizard |
+| `./ship init --no-interaction` | Regenerate with saved choices and any supplied flags |
+| `./ship services` | Browse providers and their connection keys |
+| `./ship check` | Validate project configuration, environment, Compose, and proxy overrides |
+| `./ship doctor` | Inspect Docker, the external network, and container health |
+| `./ship up` | Create or adopt the Docker network, build stack images, and wait for services |
+| `./ship down` | Stop the stack and preserve its network and named volumes |
+| `./ship ps` | Show service state, health, and image names |
+| `./ship logs --follow SERVICE` | Follow one service's logs |
+| `./ship build` | Build the production images from saved settings |
+| `./ship release --tag 1.0.0` | Package a deployment for a Docker host |
 
 Run `./ship help` for the command guide and `./ship help release` for command options. Use `--project-directory DIR` before the command to override the project location.
 
@@ -153,6 +247,18 @@ Run `./ship help` for the command guide and `./ship help release` for command op
 Image builds show a single progress line with the current stage. A failed build prints the path to its private build log. Set `SHIP_BUILD_OUTPUT=full` to stream Docker's build output. Ship Stack refreshes upstream build images by tag and keeps stateful providers on their compatible release lines. Where the published image still has outdated system libraries, Ship Stack builds a patched image and refreshes the package upgrade layer daily. The PostgreSQL, MariaDB, MySQL, and MongoDB images also rebuild their `gosu` helper on the patched Go toolchain.
 
 Upload the complete `dist/ship/<tag>/` folder to the production server. By default it includes the private settings and any supplied TLS files. With `--no-env`, supply those files at the destination. Follow the included README on the production server to create or adopt the external network, load the images, and start the stack. The release uses the stack's existing Compose project name, so deploying on the same Docker host can reuse its named volumes.
+
+The deployment bundle contains Compose configuration and images. Service data lives in Docker volumes. Move or restore that data using the relevant provider's backup procedure when changing hosts. Keep the external network name consistent in app and stack releases.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Generated files are out of date | Run `./ship init --no-interaction` and then `./ship check`. Keep local Compose changes in `docker-compose.override.yml`. |
+| An app cannot reach a shared service | Verify both containers are on the same network and use the service name and container port in the corresponding `CONNECT_` entries. |
+| A proxy returns a gateway error | Confirm the app's network alias and container port match the route. Check `./ship logs --tail 100 ship-proxy` and the app logs. |
+| A service fails to become healthy | Start with `./ship ps`, then inspect `./ship logs --tail 100 SERVICE`. Use `./ship up --wait-timeout 300` when a service needs additional startup time. |
+| A build fails | Open the private log path printed by Stack Ship, or run with `SHIP_BUILD_OUTPUT=full` to see the build output. |
 
 ## Development and testing
 
@@ -182,4 +288,8 @@ curl -fsSL "file://$assets/install.sh" |
 "$release_root/application_stack/ship" --version
 ```
 
-The shared service-variable catalog is copied from `com.ship.spec`. The standalone provider definitions originate from Ruby Ship and use independent Docker build contexts and stack-specific credentials. The shared service contract check in CI catches drift from the spec.
+The shared service-variable catalog and schemas come from the [Ship spec repository](https://github.com/ship-ecosystem/spec). The standalone provider definitions originate from Ruby Ship and use independent Docker build contexts and stack-specific credentials. CI checks the vendored copies against the upstream spec and validates generated `ship.json` and `release.json` files. The Go checks run on Linux, macOS, and Windows. The Docker smoke test runs on Linux.
+
+## License
+
+See [LICENSE.md](LICENSE.md).

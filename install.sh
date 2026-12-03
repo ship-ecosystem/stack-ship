@@ -58,7 +58,7 @@ case "$(uname -m)" in
 	*) fail "supported architectures are amd64 and arm64" ;;
 esac
 
-base=${SHIP_STACK_RELEASE_ROOT:-https://github.com/ship-ecosystem/ship-stack/releases}
+base=${SHIP_STACK_RELEASE_ROOT:-https://github.com/ship-ecosystem/stack-ship/releases}
 if [ "$version" = latest ]; then
 	source_url=$base/latest/download
 else

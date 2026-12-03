@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ship-ecosystem/ship-stack/internal/catalog"
+	"github.com/ship-ecosystem/stack-ship/internal/catalog"
 )
 
 const schemaURL = "https://raw.githubusercontent.com/ship-ecosystem/spec/main/schemas/ship.schema.json"

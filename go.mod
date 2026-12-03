@@ -1,4 +1,4 @@
-module github.com/ship-ecosystem/ship-stack
+module github.com/ship-ecosystem/stack-ship
 
 go 1.26.0
 

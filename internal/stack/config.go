@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ship-ecosystem/ship-stack/internal/catalog"
+	"github.com/ship-ecosystem/stack-ship/internal/catalog"
 )
 
 const (

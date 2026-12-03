@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ship-ecosystem/ship-stack/internal/catalog"
+	"github.com/ship-ecosystem/stack-ship/internal/catalog"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -368,7 +368,7 @@ func (p *Project) Release(ctx context.Context, docker Docker, tag, version strin
 func (p *Project) releaseManifest(ctx context.Context, docker Docker, b *production, stage, tag, version string, source map[string]any) (*manifest, error) {
 	m := &manifest{
 		Format: "ship-release", App: p.Config.Name, Tag: tag, CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Builder: map[string]string{"package": "ship-ecosystem/ship-stack", "version": version}, Source: source,
+		Builder: map[string]string{"package": "ship-ecosystem/stack-ship", "version": version}, Source: source,
 		Compose: "docker-compose.yml", Images: []releaseImage{}, PulledImages: []releaseImage{}, HTTP: []releaseHTTP{},
 		Services: map[string]releaseService{}, Runtime: "docker-compose", Env: b.settings, Requires: map[string][]string{"networks": {p.Config.Network}},
 	}

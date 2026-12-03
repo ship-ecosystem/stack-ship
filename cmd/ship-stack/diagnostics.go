@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ship-ecosystem/ship-stack/internal/stack"
-	"github.com/ship-ecosystem/ship-stack/internal/ui"
+	"github.com/ship-ecosystem/stack-ship/internal/stack"
+	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
 func check(ctx context.Context, term *ui.Terminal, project *stack.Project, docker stack.Docker) error {

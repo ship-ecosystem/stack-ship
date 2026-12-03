@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/ship-ecosystem/ship-stack/internal/stack"
-	"github.com/ship-ecosystem/ship-stack/internal/ui"
+	"github.com/ship-ecosystem/stack-ship/internal/stack"
+	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
 func help(term *ui.Terminal) {

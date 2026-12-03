@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ship-ecosystem/ship-stack/internal/catalog"
+	"github.com/ship-ecosystem/stack-ship/internal/catalog"
 )
 
 func TestEveryProviderGeneratesStandaloneCompose(t *testing.T) {

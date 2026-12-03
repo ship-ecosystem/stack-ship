@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ship-ecosystem/ship-stack/internal/catalog"
-	"github.com/ship-ecosystem/ship-stack/internal/stack"
-	"github.com/ship-ecosystem/ship-stack/internal/ui"
+	"github.com/ship-ecosystem/stack-ship/internal/catalog"
+	"github.com/ship-ecosystem/stack-ship/internal/stack"
+	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
 func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (stack.Config, error) {
