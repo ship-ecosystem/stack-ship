@@ -58,7 +58,7 @@ verify_route() {
 
 for proxy in caddy nginx traefik; do
 	stack_cli init --no-interaction --name "$network" --network "$network" \
-		--service postgres --service redis --service seaweedfs --proxy "$proxy" \
+		--service postgres --service reporting=postgres --service redis --service seaweedfs --proxy "$proxy" \
 		--http-port "$port" --route api.localhost=sample-api:80
 	stack_cli check
 	stack_cli up --wait-timeout 240
@@ -69,14 +69,17 @@ done
 compose() {
 	docker compose --project-directory "$stack" --env-file "$stack/.env" -f "$stack/docker-compose.generated.yml" "$@"
 }
-compose exec -T postgres sh -ec '
-	PGPASSWORD="$SHIP_DB_PASSWORD" psql --host 127.0.0.1 --username "$SHIP_DB_USER" --dbname "$SHIP_DB_NAME" -Atc "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
-' | grep -qx f
+for database in postgres reporting; do
+	compose exec -T "$database" sh -ec '
+		PGPASSWORD="$SHIP_DB_PASSWORD" psql --host 127.0.0.1 --username "$SHIP_DB_USER" --dbname "$SHIP_DB_NAME" -Atc "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
+	' | grep -qx f
+done
 compose exec -T redis redis-cli ping | grep -qx PONG
-stack_cli env --service postgres --service redis --service seaweedfs --output "$stack/ship-connections-smoke.env"
+stack_cli env --service postgres --service REPORTING=reporting --service redis --service seaweedfs --output "$stack/ship-connections-smoke.env"
 grep -qx 'DB_HOST=postgres' "$stack/ship-connections-smoke.env"
+grep -qx 'REPORTING_DB_HOST=reporting' "$stack/ship-connections-smoke.env"
 grep -qx 'AWS_ENDPOINT=http://seaweedfs:8333' "$stack/ship-connections-smoke.env"
 stack_cli down
 docker network inspect "$network" >/dev/null
-docker volume inspect "${network}_postgres_data" >/dev/null
+docker volume inspect "${network}_postgres_data" "${network}_postgres-reporting_data" >/dev/null
 printf '%s\n' "Shared network, persistent volumes, all three proxies and provider health passed."
