@@ -49,11 +49,19 @@ func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 	path := AssetsDir + "/proxy"
 	switch config.Proxy.Provider {
 	case "caddy":
-		model["image"] = "caddy:2-alpine"
+		p.proxyBuild(model, path, ProxyName, `FROM caddy:2.11.9-builder-alpine AS caddy-build
+# GO-2026-6860 is fixed in golang.org/x/net v0.62.0.
+RUN xcaddy build v2.11.9 --output /usr/bin/caddy --replace golang.org/x/net=golang.org/x/net@v0.62.0
+
+FROM caddy:2.11.9-alpine
+ARG SHIP_IMAGE_PATCH_DATE
+RUN apk upgrade --no-cache
+COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
+`)
 		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0)
 		mounts = append(mounts, "./"+path+"/Caddyfile:/etc/caddy/Caddyfile:ro", "proxy_data:/data", "proxy_config:/config")
 	case "nginx":
-		model["image"] = "nginx:1-alpine"
+		p.patchAlpineImage(model, path, ProxyName, "nginx:1.30.8-alpine")
 		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https, domains)
 		mounts = append(mounts, "./"+path+"/default.conf:/etc/nginx/conf.d/default.conf:ro")
 		if len(domains) > 0 {
@@ -64,7 +72,6 @@ func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 			}
 			p.Assets[path+"/certbot.sh"] = certbotScript
 			acme = map[string]any{
-				"image":      "certbot/certbot:v5.10.0",
 				"entrypoint": []string{"/bin/sh", "/opt/ship-stack/certbot.sh"},
 				"command":    append([]string{letsencryptDirectory}, domains...),
 				"depends_on": map[string]any{ProxyName: map[string]any{"condition": "service_healthy"}},
@@ -75,9 +82,16 @@ func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 					"proxy_acme_state:/etc/letsencrypt",
 				},
 			}
+			p.proxyBuild(acme, path, acmeService, `FROM certbot/certbot:v5.10.0
+ARG SHIP_IMAGE_PATCH_DATE
+RUN apk upgrade --no-cache \
+    && python -m pip install --no-cache-dir --only-binary=:all: msgpack==1.2.3 setuptools==84.2.1 urllib3==2.8.0 \
+    && python -m pip check \
+    && python -m pip uninstall --yes pip
+`)
 		}
 	case "traefik":
-		model["image"] = "traefik:v3"
+		p.patchAlpineImage(model, path, ProxyName, "traefik:v3.8.0")
 		static, dynamic, err := traefikConfig(routes)
 		if err != nil {
 			return nil, nil, err
@@ -100,6 +114,16 @@ func (p *Plan) proxy(config Config) (map[string]any, map[string]any, error) {
 		acme["labels"] = labels
 	}
 	return model, acme, nil
+}
+
+func (p *Plan) patchAlpineImage(model map[string]any, path, name, image string) {
+	p.proxyBuild(model, path, name, "FROM "+image+"\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n")
+}
+
+func (p *Plan) proxyBuild(model map[string]any, path, name, dockerfile string) {
+	file := "Dockerfile." + name
+	model["build"] = map[string]any{"context": "./" + path, "dockerfile": file}
+	p.Assets[path+"/"+file] = []byte(dockerfile)
 }
 
 func backend(route Route) (scheme, address string) {

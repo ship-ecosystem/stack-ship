@@ -9,7 +9,7 @@
         ],
         "build": {
           "context": ".",
-          "dockerfile_inline": "FROM postgres:18.7-alpine\nRUN apk upgrade --no-cache\n"
+          "dockerfile_inline": "FROM golang:1.27.4-alpine AS gosu-build\nRUN CGO_ENABLED=0 GOBIN=/out go install github.com/tianon/gosu@29b939a\n\nFROM postgres:18.7-alpine\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\nCOPY --from=gosu-build /out/gosu /usr/local/bin/gosu\n"
         },
         "environment": {
           "POSTGRES_DB": "${SHIPSEED_DB_DATABASE:-app}",
@@ -53,7 +53,7 @@
         ],
         "build": {
           "context": ".",
-          "dockerfile_inline": "FROM mysql:9.7.4\nRUN microdnf --disablerepo='mysql*' -y upgrade && microdnf clean all\n"
+          "dockerfile_inline": "FROM mysql:9.7.4\nARG SHIP_IMAGE_PATCH_DATE\nRUN microdnf --disablerepo='mysql*' -y upgrade && microdnf clean all\n"
         },
         "environment": {
           "MYSQL_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
@@ -94,7 +94,6 @@
     "label": "Redis",
     "profile": {
       "compose": {
-        "image": "redis:8.10.3-alpine3.23",
         "expose": [
           6379
         ],
@@ -118,6 +117,10 @@
           "interval": "5s",
           "timeout": "3s",
           "retries": 10
+        },
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM redis:8.10.3-alpine3.23\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
         }
       },
       "environment": {
@@ -132,7 +135,6 @@
     "label": "RabbitMQ",
     "profile": {
       "compose": {
-        "image": "rabbitmq:4.4.1-management-alpine",
         "expose": [
           5672,
           15672
@@ -156,6 +158,10 @@
           "timeout": "10s",
           "retries": 12,
           "start_period": "20s"
+        },
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM rabbitmq:4.4.1-management-alpine\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
         }
       },
       "environment": {
@@ -173,7 +179,10 @@
     "label": "Mailpit",
     "profile": {
       "compose": {
-        "image": "axllent/mailpit:v1.34.0",
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM axllent/mailpit:v1.34.1\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
+        },
         "expose": [
           1025,
           8025
@@ -190,14 +199,14 @@
     "label": "Meilisearch",
     "profile": {
       "compose": {
-        "image": "getmeili/meilisearch:v1.57.0",
         "expose": [
           7700
         ],
         "environment": {
           "MEILI_MASTER_KEY": "${SHIPSEED_MEILISEARCH_KEY:?SHIPSEED_MEILISEARCH_KEY is required in .env.production}",
           "MEILI_NO_ANALYTICS": "true",
-          "MEILI_ENV": "production"
+          "MEILI_ENV": "production",
+          "MEILI_UPGRADE_DB": "true"
         },
         "volumes": [
           "meilisearch-shipseed_data:/meili_data"
@@ -211,6 +220,10 @@
           "timeout": "3s",
           "retries": 10,
           "start_period": "5s"
+        },
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM getmeili/meilisearch:v1.59.0\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
         }
       },
       "environment": {
@@ -225,7 +238,6 @@
     "label": "Mercure (Server-Sent Events)",
     "profile": {
       "compose": {
-        "image": "dunglas/mercure:v1.1.6",
         "environment": {
           "SERVER_NAME": ":80",
           "MERCURE_PUBLISHER_JWT_KEY": "${SHIPSEED_MERCURE_JWT_SECRET:?SHIPSEED_MERCURE_JWT_SECRET is required in .env.production}",
@@ -248,6 +260,10 @@
           "interval": "5s",
           "timeout": "3s",
           "retries": 10
+        },
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM dunglas/mercure:v1.1.7\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
         }
       },
       "environment": {
@@ -272,7 +288,7 @@
     "label": "Selenium (Chromium)",
     "profile": {
       "compose": {
-        "image": "selenium/standalone-chromium:4.53.0-20261120",
+        "image": "selenium/standalone-chromium:4.54.0-20261124",
         "expose": [
           4444
         ],
@@ -299,7 +315,7 @@
     "label": "Playwright (browser server)",
     "profile": {
       "compose": {
-        "image": "mcr.microsoft.com/playwright:v1.65.1-noble",
+        "image": "mcr.microsoft.com/playwright:v1.65.2-noble",
         "expose": [
           3000
         ],
@@ -310,7 +326,7 @@
         "command": [
           "/bin/sh",
           "-c",
-          "npx -y playwright@1.65.1 run-server --port 3000 --host 0.0.0.0"
+          "npx -y playwright@1.65.2 run-server --port 3000 --host 0.0.0.0"
         ],
         "healthcheck": {
           "test": [
@@ -400,7 +416,7 @@
         ],
         "build": {
           "context": ".",
-          "dockerfile_inline": "FROM ghcr.io/chrislusf/seaweedfs:4.47\nRUN apk upgrade --no-cache\n"
+          "dockerfile_inline": "FROM ghcr.io/chrislusf/seaweedfs:4.56\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
         },
         "entrypoint": [
           "/bin/sh",
@@ -442,7 +458,7 @@
     "label": "RustFS",
     "profile": {
       "compose": {
-        "image": "rustfs/rustfs:1.0.6",
+        "image": "rustfs/rustfs:1.0.7",
         "expose": [
           9000
         ],
@@ -527,7 +543,6 @@
     "label": "MariaDB",
     "profile": {
       "compose": {
-        "image": "mariadb:13.0",
         "environment": {
           "MARIADB_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
           "MARIADB_USER": "${SHIPSEED_DB_USERNAME:-app}",
@@ -550,7 +565,11 @@
         },
         "expose": [
           3306
-        ]
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM golang:1.27.4-alpine AS gosu-build\nRUN CGO_ENABLED=0 GOBIN=/out go install github.com/tianon/gosu@29b939a\n\nFROM mariadb:13.0.2\nCOPY --from=gosu-build /out/gosu /usr/local/bin/gosu\n"
+        }
       },
       "environment": {
         "SHIPSEED_DB_HOST": "shiphostname",
@@ -677,7 +696,6 @@
     "label": "Valkey (Redis-compatible)",
     "profile": {
       "compose": {
-        "image": "valkey/valkey:9.2.0-alpine",
         "command": [
           "valkey-server",
           "--save",
@@ -698,7 +716,11 @@
         },
         "expose": [
           6379
-        ]
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM valkey/valkey:9.2.1-alpine\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n"
+        }
       },
       "environment": {
         "SHIPSEED_REDIS_HOST": "shiphostname",
@@ -712,7 +734,6 @@
     "label": "Memcached (cache only)",
     "profile": {
       "compose": {
-        "image": "memcached:1.6.45-alpine",
         "healthcheck": {
           "test": [
             "CMD-SHELL",
@@ -724,7 +745,11 @@
         },
         "expose": [
           11211
-        ]
+        ],
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM memcached:1.6.45-alpine\nUSER root\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\nUSER memcache\n"
+        }
       },
       "environment": {
         "SHIPSEED_MEMCACHED_HOST": "shiphostname",
@@ -762,7 +787,7 @@
         ],
         "build": {
           "context": ".",
-          "dockerfile_inline": "FROM docker.elastic.co/elasticsearch/elasticsearch:9.5.7\nUSER root\nRUN microdnf -y upgrade && microdnf clean all\nUSER 1000:0\n"
+          "dockerfile_inline": "FROM docker.elastic.co/elasticsearch/elasticsearch:9.5.7\nUSER root\nARG SHIP_IMAGE_PATCH_DATE\nRUN microdnf -y upgrade && microdnf clean all\nUSER 1000:0\n"
         }
       },
       "environment": {
@@ -800,7 +825,7 @@
         ],
         "build": {
           "context": ".",
-          "dockerfile_inline": "FROM typesense/typesense:30.2\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && rm -rf /var/lib/apt/lists/*\n"
+          "dockerfile_inline": "FROM typesense/typesense:30.2\nARG SHIP_IMAGE_PATCH_DATE\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && rm -rf /var/lib/apt/lists/*\n"
         }
       },
       "environment": {
@@ -816,7 +841,6 @@
     "label": "Centrifugo (WebSockets, any framework)",
     "profile": {
       "compose": {
-        "image": "centrifugo/centrifugo:v6.10.3",
         "environment": {
           "CENTRIFUGO_HTTP_API_KEY": "${SHIPSEED_CENTRIFUGO_API_KEY:?set a real value in .env.production}",
           "CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY": "${SHIPSEED_CENTRIFUGO_TOKEN_SECRET:?set a real value in .env.production}",
@@ -835,6 +859,10 @@
           "interval": "5s",
           "timeout": "5s",
           "retries": 5
+        },
+        "build": {
+          "context": ".",
+          "dockerfile_inline": "FROM centrifugo/centrifugo:v6.10.4\nUSER root\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\nUSER centrifugo\n"
         }
       },
       "environment": {
@@ -858,7 +886,7 @@
     "label": "ClickHouse",
     "profile": {
       "compose": {
-        "image": "clickhouse/clickhouse-server:26.8",
+        "image": "clickhouse/clickhouse-server:26.8.53.10",
         "expose": [
           8123,
           9000
