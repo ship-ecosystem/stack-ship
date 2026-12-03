@@ -194,7 +194,7 @@ func (p *Plan) service(config Config, name, key string, provider catalog.Provide
 			build["dockerfile"] = "Dockerfile"
 		}
 		switch key {
-		case "postgres", "mongodb", "garage":
+		case "postgres", "mysql", "mongodb", "garage":
 			assets, err := catalog.Assets(key)
 			if err != nil {
 				return nil, err

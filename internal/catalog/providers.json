@@ -52,8 +52,7 @@
           3306
         ],
         "build": {
-          "context": ".",
-          "dockerfile_inline": "FROM mysql:9.7.4\nARG SHIP_IMAGE_PATCH_DATE\nRUN microdnf --disablerepo='mysql*' -y upgrade && microdnf clean all\n"
+          "context": "."
         },
         "environment": {
           "MYSQL_DATABASE": "${SHIPSEED_DB_DATABASE:-app}",
