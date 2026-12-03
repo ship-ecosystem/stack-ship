@@ -125,10 +125,13 @@ func chooseGroup(term *ui.Terminal, services map[string]string, group catalog.Gr
 	selected := map[string]bool{}
 	for _, key := range catalog.Keys() {
 		provider, _ := catalog.Find(key)
-		if provider.Group == group.Key {
+		if provider.Group == group.Key && (services[key] == "" || services[key] == key) {
 			choices = append(choices, ui.Option{Key: key, Label: provider.Label, Detail: key})
 			selected[key] = services[key] == key
 		}
+	}
+	if len(choices) == 0 {
+		return nil
 	}
 	result, err := term.Many(group.Label, "Choose the providers this stack will run. Leave all clear to skip.", choices, selected)
 	if err != nil {
@@ -146,43 +149,107 @@ func chooseGroup(term *ui.Terminal, services map[string]string, group catalog.Gr
 }
 
 func chooseNamed(term *ui.Terminal, services map[string]string) error {
-	var initial []string
-	for _, name := range slices.Sorted(maps.Keys(services)) {
-		if name != services[name] {
-			initial = append(initial, name+"="+services[name])
+	draft := maps.Clone(services)
+	var existing []ui.Option
+	kept := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(draft)) {
+		key := draft[name]
+		if name != key {
+			provider, _ := catalog.Find(key)
+			existing = append(existing, ui.Option{Key: name, Label: name, Detail: provider.Label})
+			kept[name] = true
 		}
 	}
-	named := map[string]string{}
-	_, err := term.Text("Named instances", "Optional. Enter comma-separated name=provider pairs, e.g. reporting=postgres.", strings.Join(initial, ", "), func(value string) error {
-		clear(named)
-		if value == "" {
+	if len(existing) > 0 {
+		names, err := term.Many("Keep these named service instances?", "Untick to remove an instance from the stack. Its data volumes stay.", existing, kept)
+		if err != nil {
+			return err
+		}
+		for _, option := range existing {
+			if !slices.Contains(names, option.Key) {
+				delete(draft, option.Key)
+			}
+		}
+	}
+	added := len(existing) > 0
+	for {
+		title := "Add a named service instance?"
+		if added {
+			title = "Add another named service instance?"
+		}
+		action, err := term.Select(title, "Each instance has its own Docker service name and connection settings.", []ui.Option{
+			{Key: "add", Label: "Add an instance"},
+			{Key: "done", Label: "Continue"},
+		}, "done")
+		if err != nil {
+			return err
+		}
+		if action == "done" {
+			clear(services)
+			maps.Copy(services, draft)
 			return nil
 		}
-		for item := range strings.SplitSeq(value, ",") {
-			if !strings.Contains(item, "=") {
-				return errors.New("Enter name=provider for each named instance.")
-			}
-			name, provider, err := stack.ParseService(strings.TrimSpace(item))
-			if err != nil {
-				return err
-			}
-			if services[name] == name || named[name] != "" || name == provider {
-				return fmt.Errorf("choose a distinct name for %s", name)
-			}
-			named[name] = provider
+		name, provider, err := pickNamedInstance(term, draft)
+		if errors.Is(err, ui.Back) {
+			continue
 		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for name, provider := range services {
-		if name != provider {
-			delete(services, name)
+		if err != nil {
+			return err
 		}
+		draft[name] = provider
+		added = true
 	}
-	maps.Copy(services, named)
-	return nil
+}
+
+func pickNamedInstance(term *ui.Terminal, services map[string]string) (string, string, error) {
+	groups := make([]ui.Option, 0, len(catalog.Groups))
+	for _, group := range catalog.Groups {
+		groups = append(groups, ui.Option{Key: group.Key, Label: group.Label})
+	}
+	var group, provider, name string
+	steps := []func() error{
+		func() (err error) {
+			group, err = term.Select("Which kind of service?", "", groups, group)
+			return err
+		},
+		func() (err error) {
+			var options []ui.Option
+			for _, key := range catalog.Keys() {
+				entry, _ := catalog.Find(key)
+				if entry.Group == group {
+					options = append(options, ui.Option{Key: key, Label: entry.Label, Detail: key})
+				}
+			}
+			provider, err = term.Select("Which provider?", "", options, provider)
+			return err
+		},
+		func() (err error) {
+			entry, _ := catalog.Find(provider)
+			name, err = term.Text("Name this instance", entry.Label+" · Choose a unique Docker name, e.g. reporting.", name, func(value string) error {
+				alias := strings.ToLower(value)
+				if _, _, err := stack.ParseService(alias + "=" + provider); err != nil {
+					return err
+				}
+				if alias == provider || services[alias] != "" {
+					return fmt.Errorf("choose a distinct name for %s", alias)
+				}
+				return nil
+			})
+			return err
+		},
+	}
+	for index := 0; index < len(steps); {
+		err := steps[index]()
+		if errors.Is(err, ui.Back) && index > 0 {
+			index--
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		index++
+	}
+	return strings.ToLower(name), provider, nil
 }
 
 func proxyListener(term *ui.Terminal, proxy *stack.Proxy) error {
