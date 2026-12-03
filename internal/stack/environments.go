@@ -80,7 +80,7 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 			if err := setting.validate(key, oldProduction); err != nil {
 				return nil, fmt.Errorf("%s: %w", ProductionEnv, err)
 			}
-		} else if _, has := prod.before[key]; !has && value != "" {
+		} else if _, has := prod.before[key]; !has && value != "" && setting.Default == p.productionPlan.Settings[key].Default {
 			prod.data = putSetting(prod.data, key, "", value)
 		}
 	}
@@ -89,7 +89,7 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 		if err != nil {
 			return nil, err
 		}
-		file.data, err = p.addConnections(file.data, values, false)
+		file.data, err = p.addConnections(p.environmentPlan(file.file), file.data, values, false)
 		if err != nil {
 			return nil, err
 		}
@@ -115,8 +115,9 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 		}
 		file.data = appendLine(file.data, exampleStart)
 		placeholders := map[string]string{}
-		for _, key := range sortedKeys(p.Plan.Settings) {
-			setting := p.Plan.Settings[key]
+		plan := p.environmentPlan(name)
+		for _, key := range sortedKeys(plan.Settings) {
+			setting := plan.Settings[key]
 			if setting.Secret {
 				placeholders[key] = "placeholder"
 			}
@@ -130,7 +131,7 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 			}
 		}
 		file.data = appendLine(file.data, exampleEnd)
-		file.data, err = p.addConnections(file.data, placeholders, true)
+		file.data, err = p.addConnections(plan, file.data, placeholders, true)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +157,14 @@ func putSetting(data []byte, key, previous, value string) []byte {
 	return appendLine(data, line)
 }
 
-func (p *Project) addConnections(data []byte, values map[string]string, example bool) ([]byte, error) {
+func (p *Project) environmentPlan(file string) *Plan {
+	if file == ProductionEnv || file == ProductionEnv+".example" {
+		return p.productionPlan
+	}
+	return p.Plan
+}
+
+func (p *Project) addConnections(plan *Plan, data []byte, values map[string]string, example bool) ([]byte, error) {
 	existing, err := parseEnv(data)
 	if err != nil {
 		return nil, err
@@ -167,7 +175,7 @@ func (p *Project) addConnections(data []byte, values map[string]string, example 
 	data = appendLine(data, connectionStart)
 	data = appendLine(data, "# Use the settings for one service in the consuming app, without its CONNECT_<SERVICE>_ prefix.")
 	for _, name := range ServiceNames(p.Config) {
-		connection, err := p.Plan.ConnectionEnv(name, values)
+		connection, err := plan.ConnectionEnv(name, values)
 		if err != nil {
 			return nil, err
 		}
@@ -180,9 +188,9 @@ func (p *Project) addConnections(data []byte, values map[string]string, example 
 				continue
 			}
 			if example {
-				expression := p.Plan.Connections[name][key]
+				expression := plan.Connections[name][key]
 				for _, match := range settingRef.FindAllStringSubmatch(expression, -1) {
-					if p.Plan.Settings[match[1]].Secret {
+					if plan.Settings[match[1]].Secret {
 						value = ""
 						break
 					}

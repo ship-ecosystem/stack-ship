@@ -24,7 +24,7 @@ const (
 //go:embed certbot.sh
 var certbotScript []byte
 
-func (p *Plan) proxy(config Config, overrides map[string][]byte) (map[string]any, map[string]any, error) {
+func (p *Plan) proxy(config Config, overrides proxyLayers) (map[string]any, map[string]any, error) {
 	routes := slices.Clone(config.Routes)
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.Host, b.Host) })
 	var http, https, files bool
@@ -50,6 +50,9 @@ func (p *Plan) proxy(config Config, overrides map[string][]byte) (map[string]any
 	if files {
 		mounts = append(mounts, certsDir)
 	}
+	if config.Proxy.Provider != "caddy" && len(localHosts(config)) > 0 {
+		mounts = append(mounts, "./"+localTLSDir+"/sites:"+localTLSMount+":ro")
+	}
 	path := proxyAssets
 	switch config.Proxy.Provider {
 	case "caddy":
@@ -63,7 +66,15 @@ RUN apk upgrade --no-cache
 COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
 `)
 		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0, overrides["Caddyfile.override"])
-		mounts = append(mounts, "./"+path+"/Caddyfile:/etc/caddy/Caddyfile:ro", "proxy_data:/data", "proxy_config:/config")
+		dataVolume, configVolume := "proxy_data", "proxy_config"
+		if len(localHosts(config)) > 0 {
+			dataVolume, configVolume = "proxy_development_data", "proxy_development_config"
+			model["healthcheck"] = map[string]any{
+				"test":     []string{"CMD-SHELL", "test -s " + caddyCA},
+				"interval": "1s", "timeout": "2s", "retries": 10,
+			}
+		}
+		mounts = append(mounts, "./"+path+"/Caddyfile:/etc/caddy/Caddyfile:ro", dataVolume+":/data", configVolume+":/config")
 	case "nginx":
 		p.patchAlpineImage(model, path, ProxyName, nginxImage)
 		p.Assets[path+"/default.conf"] = nginxConfig(routes, http, https, domains, overrides["nginx.conf.override"])
@@ -141,15 +152,27 @@ func backend(route Route) (scheme, address string) {
 	return scheme, address
 }
 
-func certificate(host string) (string, string) {
-	base := "/etc/ship-stack/certs/" + host
+func certificate(route Route) (string, string) {
+	dir := "/etc/ship-stack/certs"
+	if route.TLS == "local" {
+		dir = localTLSMount
+	}
+	base := dir + "/" + route.Host
 	return base + ".crt", base + ".key"
 }
 
-func caddyConfig(routes []Route, automatic bool, override []byte) []byte {
+func caddyConfig(routes []Route, automatic bool, overrides []proxyFragment) []byte {
 	var out strings.Builder
-	if automatic {
-		fmt.Fprintf(&out, "{\n\tacme_ca %s\n}\n\n", letsencryptDirectory)
+	local := slices.ContainsFunc(routes, func(route Route) bool { return route.TLS == "local" })
+	if automatic || local {
+		out.WriteString("{\n")
+		if automatic {
+			fmt.Fprintf(&out, "\tacme_ca %s\n", letsencryptDirectory)
+		}
+		if local {
+			out.WriteString("\tskip_install_trust\n")
+		}
+		out.WriteString("}\n\n")
 	}
 	for _, route := range routes {
 		site := route.Host
@@ -157,11 +180,14 @@ func caddyConfig(routes []Route, automatic bool, override []byte) []byte {
 			site = "http://" + site
 		}
 		fmt.Fprintf(&out, "%s {\n", site)
-		if route.TLS == "files" {
-			crt, key := certificate(route.Host)
+		switch route.TLS {
+		case "local":
+			out.WriteString("\ttls internal\n")
+		case "files":
+			crt, key := certificate(route)
 			fmt.Fprintf(&out, "\ttls %s %s\n", crt, key)
 		}
-		writeProxyFragment(&out, "Caddyfile.override", override)
+		writeProxyFragments(&out, overrides)
 		scheme, address := backend(route)
 		fmt.Fprintf(&out, "\treverse_proxy %s://%s", scheme, address)
 		if route.Protocol == "grpcs" {
@@ -172,7 +198,7 @@ func caddyConfig(routes []Route, automatic bool, override []byte) []byte {
 	return []byte(out.String())
 }
 
-func nginxConfig(routes []Route, http, https bool, domains []string, override []byte) []byte {
+func nginxConfig(routes []Route, http, https bool, domains []string, overrides []proxyFragment) []byte {
 	var out strings.Builder
 	out.WriteString("map $http_upgrade $ship_connection {\n    default upgrade;\n    '' close;\n}\n")
 	if len(domains) > 0 {
@@ -201,8 +227,8 @@ func nginxConfig(routes []Route, http, https bool, domains []string, override []
 			out.WriteString("    listen 80;\n")
 		case "public":
 			out.WriteString("    listen 443 ssl;\n    ssl_certificate $ship_certificate;\n    ssl_certificate_key $ship_certificate;\n")
-		case "files":
-			crt, key := certificate(route.Host)
+		case "files", "local":
+			crt, key := certificate(route)
 			fmt.Fprintf(&out, "    listen 443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;\n", crt, key)
 		}
 		fmt.Fprintf(&out, "    server_name %s;\n    resolver 127.0.0.11 valid=10s ipv6=off;\n", route.Host)
@@ -210,7 +236,7 @@ func nginxConfig(routes []Route, http, https bool, domains []string, override []
 		if grpc || route.TLS != "off" {
 			out.WriteString("    http2 on;\n")
 		}
-		writeProxyFragment(&out, "nginx.conf.override", override)
+		writeProxyFragments(&out, overrides)
 		fmt.Fprintf(&out, "    location / {\n        set $ship_backend %s://%s:%d;\n", route.Protocol, route.Service, route.Port)
 		if grpc {
 			out.WriteString("        grpc_pass $ship_backend;\n        grpc_set_header Host $host;\n        grpc_set_header X-Forwarded-Proto $scheme;\n")
@@ -228,19 +254,21 @@ func nginxConfig(routes []Route, http, https bool, domains []string, override []
 	return []byte(out.String())
 }
 
-func writeProxyFragment(out *strings.Builder, name string, data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	fmt.Fprintf(out, "\n# %s\n", name)
-	out.Write(data)
-	if data[len(data)-1] != '\n' {
+func writeProxyFragments(out *strings.Builder, fragments []proxyFragment) {
+	for _, fragment := range fragments {
+		if len(fragment.data) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "\n# %s\n", fragment.name)
+		out.Write(fragment.data)
+		if fragment.data[len(fragment.data)-1] != '\n' {
+			out.WriteByte('\n')
+		}
 		out.WriteByte('\n')
 	}
-	out.WriteByte('\n')
 }
 
-func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte, error) {
+func traefikConfig(routes []Route, overrides proxyLayers) ([]byte, []byte, error) {
 	static := map[string]any{
 		"entryPoints": map[string]any{"web": map[string]any{"address": ":80"}, "websecure": map[string]any{"address": ":443"}},
 		"providers":   map[string]any{"file": map[string]any{"filename": traefikRoutesPath}},
@@ -248,8 +276,8 @@ func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte,
 	routers, services := map[string]any{}, map[string]any{}
 	var certificates []map[string]string
 	var public bool
-	for i, route := range routes {
-		id := fmt.Sprintf("route-%d", i+1)
+	for _, route := range routes {
+		id := fmt.Sprintf("route-%d", route.position)
 		entry := "web"
 		rule := "Host(`" + route.Host + "`)"
 		router := map[string]any{"rule": rule, "service": id}
@@ -261,10 +289,10 @@ func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte,
 			routers[id+"-redirect"] = map[string]any{
 				"rule": rule, "service": id, "entryPoints": []string{"web"}, "middlewares": []string{"ship-https"},
 			}
-		case "files":
+		case "files", "local":
 			entry = "websecure"
 			router["tls"] = map[string]any{}
-			crt, key := certificate(route.Host)
+			crt, key := certificate(route)
 			certificates = append(certificates, map[string]string{"certFile": crt, "keyFile": key})
 		}
 		router["entryPoints"] = []string{entry}
@@ -283,7 +311,7 @@ func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte,
 	if len(certificates) > 0 {
 		dynamic["tls"] = map[string]any{"certificates": certificates}
 	}
-	if err := mergeProxyYAML(static, "traefik.yml.override", overrides); err != nil {
+	if err := mergeProxyYAML(static, overrides["traefik.yml.override"]); err != nil {
 		return nil, nil, err
 	}
 	providers, _ := static["providers"].(map[string]any)
@@ -298,7 +326,7 @@ func traefikConfig(routes []Route, overrides map[string][]byte) ([]byte, []byte,
 			return nil, nil, fmt.Errorf("traefik.yml.override must keep entryPoints.%s.address set to %s", entry.name, entry.address)
 		}
 	}
-	if err := mergeProxyYAML(dynamic, "routes.yml.override", overrides); err != nil {
+	if err := mergeProxyYAML(dynamic, overrides["routes.yml.override"]); err != nil {
 		return nil, nil, err
 	}
 	configuration, err := yamlFile(static)

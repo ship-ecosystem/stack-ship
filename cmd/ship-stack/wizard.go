@@ -67,13 +67,26 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (
 			if config.Proxy.Provider == "none" {
 				return nil
 			}
-			return proxyListener(term, &config.Proxy)
+			return proxyListener(term, &config.Proxy, stack.Development)
 		},
 		func() error {
 			if config.Proxy.Provider == "none" {
 				return nil
 			}
 			return proxyRoutes(term, &config)
+		},
+		func() error {
+			production := config.ForEnvironment(stack.Production)
+			if production.Proxy.Provider == "none" || !slices.ContainsFunc(config.Routes, func(route stack.Route) bool {
+				return route.Production != nil
+			}) {
+				return nil
+			}
+			if err := proxyListener(term, &production.Proxy, stack.Production); err != nil {
+				return err
+			}
+			config.Proxy.Production = &stack.Listener{Bind: production.Proxy.Bind, HTTPPort: production.Proxy.HTTPPort, HTTPSPort: production.Proxy.HTTPSPort}
+			return nil
 		},
 		func() error {
 			preview := config
@@ -107,8 +120,12 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (
 			case errors.Is(err, ui.Back):
 				if index > 0 {
 					index--
-					if config.Proxy.Provider == "none" && index >= len(steps)-3 {
-						index = len(steps) - 4
+					if config.Proxy.Provider == "none" && index >= len(steps)-4 {
+						index = len(steps) - 5
+					} else if index == len(steps)-2 && !slices.ContainsFunc(config.Routes, func(route stack.Route) bool {
+						return route.Production != nil
+					}) {
+						index--
 					}
 				}
 			default:
@@ -252,8 +269,8 @@ func pickNamedInstance(term *ui.Terminal, services map[string]string) (string, s
 	return strings.ToLower(name), provider, nil
 }
 
-func proxyListener(term *ui.Terminal, proxy *stack.Proxy) error {
-	bind, err := term.Select("Proxy listener", "Public HTTPS requires the all-interfaces listener and ports 80 and 443.", []ui.Option{
+func proxyListener(term *ui.Terminal, proxy *stack.Proxy, environment string) error {
+	bind, err := term.Select("Proxy listener · "+environment, "Public HTTPS requires the all-interfaces listener and ports 80 and 443.", []ui.Option{
 		{Key: "127.0.0.1", Label: "This machine (127.0.0.1)", Detail: "Local development"},
 		{Key: "0.0.0.0", Label: "All IPv4 interfaces (0.0.0.0)", Detail: "Other devices and servers"},
 	}, proxy.Bind)
@@ -272,7 +289,7 @@ func proxyListener(term *ui.Terminal, proxy *stack.Proxy) error {
 		return nil
 	})
 	if errors.Is(err, ui.Back) {
-		return proxyListener(term, proxy)
+		return proxyListener(term, proxy, environment)
 	}
 	return err
 }
@@ -281,9 +298,10 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 	for {
 		choices := []ui.Option{{Key: "add", Label: "Add a route"}, {Key: "done", Label: "Continue"}}
 		for i, route := range config.Routes {
+			development := route.Endpoint(stack.Development)
 			choices = append(choices, ui.Option{
-				Key: strconv.Itoa(i), Label: route.Host,
-				Detail: fmt.Sprintf("%s:%d · %s · TLS %s", route.Service, route.Port, route.Protocol, route.TLS),
+				Key: strconv.Itoa(i), Label: development.Host,
+				Detail: fmt.Sprintf("%s:%d · %s · TLS %s", route.Service, route.Port, route.Protocol, development.TLS),
 			})
 		}
 		active := "done"
@@ -314,7 +332,7 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 			config.Routes = append(config.Routes, route)
 		default:
 			index, _ := strconv.Atoi(choice)
-			action, err := term.Select(config.Routes[index].Host, "Choose what to do with this route.", []ui.Option{
+			action, err := term.Select(config.Routes[index].Endpoint(stack.Development).Host, "Choose what to do with this route.", []ui.Option{
 				{Key: "edit", Label: "Edit route"}, {Key: "remove", Label: "Remove route"},
 			}, "edit")
 			if errors.Is(err, ui.Back) {
@@ -343,25 +361,18 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 	if route.Protocol == "" {
 		route.Protocol = "http"
 	}
+	development := *route.Endpoint(stack.Development)
+	production := route.Endpoint(stack.Production)
+	if production != nil && production.Host == "" {
+		production = nil
+	}
+	devProxy := config.Proxy
+	prodProxy := config.ForEnvironment(stack.Production).Proxy
+	prodProxy.Provider = config.Proxy.Provider
+	if config.Proxy.Production == nil && production == nil {
+		prodProxy = prodProxy.WithListener(stack.DefaultProductionListener())
+	}
 	steps := []func() error{
-		func() error {
-			host, err := term.Text("Public hostname", "Example api.localhost for local use or api.example.com for public DNS.", route.Host, func(value string) error {
-				host := strings.ToLower(value)
-				if !stack.ValidHost(host) {
-					return errors.New("Enter a hostname without a scheme, path, or port.")
-				}
-				for i, existing := range config.Routes {
-					if i != index && existing.Host == host {
-						return fmt.Errorf("a route for %s already exists", host)
-					}
-				}
-				return nil
-			})
-			if err == nil {
-				route.Host = strings.ToLower(host)
-			}
-			return err
-		},
 		func() error {
 			var initial string
 			if route.Service != "" {
@@ -390,7 +401,38 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 			}
 			return err
 		},
-		func() error { return chooseTLS(term, &config.Proxy, &route) },
+		func() error {
+			if development.Host == "" {
+				development = stack.Endpoint{Host: strings.ReplaceAll(route.Service, "_", "-") + ".localhost", TLS: "local"}
+			}
+			return editEndpoint(term, config, route, &development, &devProxy, index, stack.Development)
+		},
+		func() error {
+			active := "skip"
+			if production != nil {
+				active = "add"
+			}
+			mode, err := term.Select("Production endpoint", "Choose whether this route belongs in production releases.", []ui.Option{
+				{Key: "add", Label: "Configure a production hostname"},
+				{Key: "skip", Label: "Development only"},
+			}, active)
+			if err != nil {
+				return err
+			}
+			if mode == "skip" {
+				production = nil
+				return nil
+			}
+			endpoint := stack.Endpoint{TLS: "public"}
+			if production != nil {
+				endpoint = *production
+			}
+			if err := editEndpoint(term, config, route, &endpoint, &prodProxy, index, stack.Production); err != nil {
+				return err
+			}
+			production = &endpoint
+			return nil
+		},
 	}
 	for position := 0; position < len(steps); {
 		err := steps[position]()
@@ -403,17 +445,64 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 		}
 		position++
 	}
+	route.Host, route.TLS = "", ""
+	route.Development, route.Production = &development, production
+	config.Proxy = devProxy
+	if production != nil {
+		config.Proxy.Production = &stack.Listener{Bind: prodProxy.Bind, HTTPPort: prodProxy.HTTPPort, HTTPSPort: prodProxy.HTTPSPort}
+	}
 	return route, nil
 }
 
-func chooseTLS(term *ui.Terminal, proxy *stack.Proxy, route *stack.Route) error {
-	options := []ui.Option{
-		{Key: "off", Label: "Off", Detail: "Plain HTTP listener"},
-		{Key: "public", Label: "Automatic TLS (Let's Encrypt)", Detail: "Issue and renew a public certificate"},
-		{Key: "files", Label: "Certificate files", Detail: "Provide .crt and .key in certs/"},
+func editEndpoint(term *ui.Terminal, config *stack.Config, route stack.Route, endpoint *stack.Endpoint, proxy *stack.Proxy, index int, environment string) error {
+	hint := "Example api.localhost"
+	if environment == stack.Production {
+		hint = "Example api.example.com"
 	}
 	for {
-		mode, err := term.Select("Public TLS mode", "Choose how clients connect to the proxy for "+route.Host+".", options, route.TLS)
+		hostname, err := term.Text("Hostname · "+environment, hint+" · Enter a hostname without a scheme, path, or port.", endpoint.Host, func(value string) error {
+			host := strings.ToLower(value)
+			if !stack.ValidHost(host) {
+				return errors.New("Enter a hostname without a scheme, path, or port.")
+			}
+			for i, existing := range config.Routes {
+				other := existing.Endpoint(environment)
+				if i != index && other != nil && other.Host == host {
+					return fmt.Errorf("a %s route for %s already exists", environment, host)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		endpoint.Host = strings.ToLower(hostname)
+		candidate := stack.Route{Host: endpoint.Host, TLS: endpoint.TLS, Service: route.Service, Port: route.Port, Protocol: route.Protocol}
+		err = chooseTLS(term, proxy, &candidate, environment)
+		if errors.Is(err, ui.Back) {
+			continue
+		}
+		if err == nil {
+			endpoint.TLS = candidate.TLS
+		}
+		return err
+	}
+}
+
+func chooseTLS(term *ui.Terminal, proxy *stack.Proxy, route *stack.Route, environment string) error {
+	options := []ui.Option{{Key: "off", Label: "Off", Detail: "Plain HTTP listener"}}
+	if environment == stack.Development {
+		options = append(options, ui.Option{Key: "local", Label: "Automatic HTTPS (development CA)", Detail: "Use a certificate issued by a local authority"})
+	}
+	if !stack.LocalHostname(route.Host) && strings.Contains(route.Host, ".") {
+		options = append(options, ui.Option{Key: "public", Label: "Automatic HTTPS (Let's Encrypt)", Detail: "Issue and renew a public certificate"})
+	}
+	options = append(options, ui.Option{Key: "files", Label: "Certificate files", Detail: "Provide .crt and .key in certs/"})
+	if environment == stack.Development && (route.TLS == "" || (route.TLS == "public" && stack.LocalHostname(route.Host))) {
+		route.TLS = "local"
+	}
+	for {
+		mode, err := term.Select("HTTPS mode · "+environment, "Choose how clients connect to the proxy for "+route.Host+".", options, route.TLS)
 		if err != nil {
 			return err
 		}
@@ -455,9 +544,6 @@ func previewLines(project *stack.Project) []string {
 		"Stack", "  Name      " + config.Name, "  Network   " + config.Network,
 		"  Proxy     " + config.Proxy.Provider,
 	}
-	if config.Proxy.Provider != "none" {
-		lines = append(lines, fmt.Sprintf("  Listener  %s · HTTP %d · HTTPS %d", config.Proxy.Bind, config.Proxy.HTTPPort, config.Proxy.HTTPSPort))
-	}
 	for _, group := range catalog.Groups {
 		var section []string
 		for _, name := range stack.ServiceNames(config) {
@@ -472,9 +558,17 @@ func previewLines(project *stack.Project) []string {
 		}
 	}
 	if len(config.Routes) > 0 {
-		lines = append(lines, "", "Proxy routes")
-		for _, route := range config.Routes {
-			lines = append(lines, fmt.Sprintf("  %s  →  %s:%d  ·  TLS %s", stack.RouteURL(config.Proxy, route), route.Service, route.Port, route.TLS))
+		for _, environment := range []string{stack.Development, stack.Production} {
+			effective := config.ForEnvironment(environment)
+			lines = append(lines, "", "Proxy routes · "+environment)
+			if len(effective.Routes) == 0 {
+				lines = append(lines, "  No proxy routes configured")
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("  Listener  %s · HTTP %d · HTTPS %d", effective.Proxy.Bind, effective.Proxy.HTTPPort, effective.Proxy.HTTPSPort))
+			for _, route := range effective.Routes {
+				lines = append(lines, fmt.Sprintf("  %s  →  %s:%d  ·  TLS %s", stack.RouteURL(effective.Proxy, route), route.Service, route.Port, route.TLS))
+			}
 		}
 	}
 	lines = append(lines, "", "Files to write or refresh")

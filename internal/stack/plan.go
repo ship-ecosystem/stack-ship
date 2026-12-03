@@ -44,6 +44,10 @@ func Build(config Config) (*Plan, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
+	return buildPlan(config.ForEnvironment(Development))
+}
+
+func buildPlan(config Config) (*Plan, error) {
 	plan := &Plan{
 		Assets: map[string][]byte{}, Settings: map[string]Setting{},
 		Connections: map[string]map[string]string{},

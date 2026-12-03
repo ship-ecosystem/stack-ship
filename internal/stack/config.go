@@ -21,6 +21,8 @@ const (
 	Override    = "docker-compose.override.yml"
 	AssetsDir   = "docker/ship-stack"
 	ProxyName   = "ship-proxy"
+	Development = "development"
+	Production  = "production"
 )
 
 var (
@@ -39,18 +41,92 @@ type Config struct {
 }
 
 type Proxy struct {
-	Provider  string `json:"provider"`
+	Provider   string    `json:"provider"`
+	HTTPPort   int       `json:"httpPort"`
+	HTTPSPort  int       `json:"httpsPort"`
+	Bind       string    `json:"bind"`
+	Production *Listener `json:"production,omitempty"`
+}
+
+type Listener struct {
 	HTTPPort  int    `json:"httpPort"`
 	HTTPSPort int    `json:"httpsPort"`
 	Bind      string `json:"bind"`
 }
 
+type Endpoint struct {
+	Host string `json:"host"`
+	TLS  string `json:"tls"`
+}
+
 type Route struct {
-	Host     string `json:"host"`
-	Service  string `json:"service"`
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol"`
-	TLS      string `json:"tls"`
+	Host        string    `json:"host,omitempty"`
+	Service     string    `json:"service"`
+	Port        int       `json:"port"`
+	Protocol    string    `json:"protocol"`
+	TLS         string    `json:"tls,omitempty"`
+	Development *Endpoint `json:"development,omitempty"`
+	Production  *Endpoint `json:"production,omitempty"`
+	position    int
+}
+
+func DefaultProductionListener() Listener {
+	return Listener{HTTPPort: 80, HTTPSPort: 443, Bind: "0.0.0.0"}
+}
+
+func LocalHostname(host string) bool {
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+func (r Route) Endpoint(environment string) *Endpoint {
+	if r.Development != nil {
+		if environment == Production {
+			return r.Production
+		}
+		return r.Development
+	}
+	return &Endpoint{Host: r.Host, TLS: r.TLS}
+}
+
+func (p Proxy) WithListener(listener Listener) Proxy {
+	p.HTTPPort, p.HTTPSPort, p.Bind = listener.HTTPPort, listener.HTTPSPort, listener.Bind
+	return p
+}
+
+func (c Config) ForEnvironment(environment string) Config {
+	original := c.Routes
+	routes := slices.Clone(original)
+	slices.SortStableFunc(routes, func(a, b Route) int {
+		return strings.Compare(a.Endpoint(Development).Host, b.Endpoint(Development).Host)
+	})
+	listener := c.Proxy.Production
+	c.Routes = []Route{}
+	positions := make(map[string]int, len(routes))
+	for i, route := range routes {
+		positions[route.Endpoint(Development).Host] = i + 1
+	}
+	for _, route := range original {
+		endpoint := route.Endpoint(environment)
+		if endpoint == nil {
+			continue
+		}
+		if environment == Production && listener == nil && route.Production != nil {
+			standard := DefaultProductionListener()
+			listener = &standard
+		}
+		route.position = positions[route.Endpoint(Development).Host]
+		route.Host, route.TLS = endpoint.Host, endpoint.TLS
+		route.Development, route.Production = nil, nil
+		c.Routes = append(c.Routes, route)
+	}
+	if environment == Production && listener != nil {
+		c.Proxy = c.Proxy.WithListener(*listener)
+	}
+	c.Proxy.Production = nil
+	if len(c.Routes) == 0 {
+		c.Proxy.Provider = "none"
+	}
+	return c
 }
 
 func ForDirectory(dir string) Config {
@@ -112,6 +188,23 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("unknown reverse proxy %q", c.Proxy.Provider)
 	}
+	for _, route := range c.Routes {
+		if (route.Development != nil && (route.Host != "" || route.TLS != "")) || (route.Development == nil && route.Production != nil) {
+			return errors.New("use either host and tls or development and optional production for a proxy route")
+		}
+		if route.Development == nil && route.TLS == "local" {
+			return errors.New("put local TLS in a development endpoint")
+		}
+	}
+	for _, environment := range []string{Development, Production} {
+		if err := c.ForEnvironment(environment).validateEndpoints(environment); err != nil {
+			return fmt.Errorf("%s: %w", environment, err)
+		}
+	}
+	return nil
+}
+
+func (c Config) validateEndpoints(environment string) error {
 	if c.Proxy.Bind != "127.0.0.1" && c.Proxy.Bind != "0.0.0.0" {
 		return errors.New("proxy bind must be 127.0.0.1 or 0.0.0.0")
 	}
@@ -120,6 +213,9 @@ func (c Config) Validate() error {
 	}
 	hosts := map[string]bool{}
 	for _, route := range c.Routes {
+		if environment == Production && route.TLS == "local" {
+			return fmt.Errorf("%s: local TLS is only available in development", route.Host)
+		}
 		if err := route.Validate(c.Proxy); err != nil {
 			return err
 		}
@@ -162,19 +258,19 @@ func (r Route) Validate(proxy Proxy) error {
 		return fmt.Errorf("invalid upstream protocol %q for %s", r.Protocol, r.Host)
 	}
 	switch r.TLS {
-	case "off", "files":
+	case "off", "files", "local":
 	case "public":
+		if !strings.Contains(r.Host, ".") || LocalHostname(r.Host) {
+			return fmt.Errorf("%s: public TLS requires a public DNS hostname; use local TLS for development", r.Host)
+		}
 		if proxy.Bind != "0.0.0.0" || proxy.HTTPPort != 80 || proxy.HTTPSPort != 443 {
 			return fmt.Errorf("%s: public TLS requires --bind 0.0.0.0 and host ports 80 and 443", r.Host)
-		}
-		if !strings.Contains(r.Host, ".") || r.Host == "localhost" || strings.HasSuffix(r.Host, ".localhost") {
-			return fmt.Errorf("%s: public TLS requires a public DNS hostname", r.Host)
 		}
 	default:
 		return fmt.Errorf("invalid TLS mode %q for %s", r.TLS, r.Host)
 	}
 	if strings.HasPrefix(r.Protocol, "grpc") && r.TLS == "off" && proxy.Provider != "nginx" {
-		return fmt.Errorf("%s: use public TLS or certificate files for a gRPC route", r.Host)
+		return fmt.Errorf("%s: use HTTPS for a gRPC route", r.Host)
 	}
 	return nil
 }

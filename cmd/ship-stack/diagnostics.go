@@ -33,9 +33,11 @@ func check(ctx context.Context, term *ui.Terminal, project *stack.Project, docke
 		rows = append(rows, []string{check.name, state, detail})
 	}
 	if project.Config.Proxy.Provider != "none" {
-		value, err := project.CheckProxyOverrides(ctx, docker)
-		rows = append(rows, diagnostic("Proxy overrides", value, err))
-		bad = bad || err != nil
+		for _, environment := range []string{stack.Development, stack.Production} {
+			value, err := project.CheckProxyOverrides(ctx, docker, environment)
+			rows = append(rows, diagnostic("Proxy · "+environment, value, err))
+			bad = bad || err != nil
+		}
 	}
 	printChecks(term, rows)
 	if bad {

@@ -91,6 +91,8 @@ func run(ctx context.Context, args []string) error {
 	switch command {
 	case "init":
 		return initialize(ctx, dir, args)
+	case "tls":
+		return exportCA(ctx, dir, args)
 	case "services":
 		set := flags(command, "services")
 		if err := parse(set, args); err != nil {
@@ -103,6 +105,38 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q; run ./ship --help", command)
 	}
+}
+
+func exportCA(ctx context.Context, dir string, args []string) error {
+	set := flags("tls", "tls export-ca [--output FILE]")
+	output := set.String("output", "", "Write the public development CA certificate to FILE")
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		set.Usage()
+		return nil
+	}
+	if args[0] != "export-ca" {
+		return errors.New("use ./ship tls export-ca [--output FILE]")
+	}
+	if err := parse(set, args[1:]); err != nil {
+		return err
+	}
+	project, err := stack.Open(dir)
+	if err != nil {
+		return err
+	}
+	cert, err := project.DevelopmentCA(ctx, stack.Docker{Dir: dir})
+	if err != nil {
+		return err
+	}
+	if *output == "" {
+		_, err := os.Stdout.Write(cert)
+		return err
+	}
+	path := *output
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return os.WriteFile(path, cert, 0o644)
 }
 
 func projectDirectory(explicit string) (string, error) {
@@ -131,16 +165,24 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	bind := set.String("bind", "", "Proxy bind address (127.0.0.1 or 0.0.0.0)")
 	httpPort := set.Int("http-port", 0, "Proxy HTTP host port")
 	httpsPort := set.Int("https-port", 0, "Proxy HTTPS host port")
-	var services, routes repeated
+	productionBind := set.String("production-bind", "", "Production proxy bind address")
+	productionHTTP := set.Int("production-http-port", 0, "Production proxy HTTP host port")
+	productionHTTPS := set.Int("production-https-port", 0, "Production proxy HTTPS host port")
+	var services, routes, developmentRoutes, productionRoutes repeated
 	set.Var(&services, "service", "Select a SERVICE or NAME=PROVIDER; repeat to replace the service list")
 	set.Var(&routes, "route", "Set HOST=SERVICE:PORT[,PROTOCOL[,TLS]]; repeat to replace the route list")
+	set.Var(&developmentRoutes, "development-route", "Set development HOST=SERVICE:PORT[,PROTOCOL[,TLS]]; repeat to replace the route list")
+	set.Var(&productionRoutes, "production-route", "Set DEV_HOST=PROD_HOST[,TLS]; use DEV_HOST= to remove the production endpoint")
 	clearServices := set.Bool("no-services", false, "Clear the shared service list")
 	clearRoutes := set.Bool("no-routes", false, "Clear the proxy route list")
 	if err := parse(set, args); err != nil {
 		return err
 	}
-	if (*clearServices && len(services) > 0) || (*clearRoutes && len(routes) > 0) || (*plain && *noInteraction) {
+	if (*clearServices && len(services) > 0) || (*clearRoutes && len(routes)+len(developmentRoutes)+len(productionRoutes) > 0) || (*plain && *noInteraction) {
 		return errors.New("choose either services or --no-services, routes or --no-routes, and one prompt mode")
+	}
+	if len(routes) > 0 && len(developmentRoutes) > 0 {
+		return errors.New("choose either --route or --development-route")
 	}
 	term := ui.New(os.Stdin, os.Stdout, *plain)
 	if !*noInteraction && !*plain && !term.Interactive() {
@@ -181,12 +223,22 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if *bind != "" {
 		config.Proxy.Bind = *bind
 	}
+	listener := stack.DefaultProductionListener()
+	if config.Proxy.Production != nil {
+		listener = *config.Proxy.Production
+	}
 	set.Visit(func(option *flag.Flag) {
 		switch option.Name {
 		case "http-port":
 			config.Proxy.HTTPPort = *httpPort
 		case "https-port":
 			config.Proxy.HTTPSPort = *httpsPort
+		case "production-bind":
+			listener.Bind, config.Proxy.Production = *productionBind, &listener
+		case "production-http-port":
+			listener.HTTPPort, config.Proxy.Production = *productionHTTP, &listener
+		case "production-https-port":
+			listener.HTTPSPort, config.Proxy.Production = *productionHTTPS, &listener
 		}
 	})
 	if len(services) > 0 || *clearServices {
@@ -202,15 +254,22 @@ func initialize(ctx context.Context, dir string, args []string) error {
 			config.Services[alias] = provider
 		}
 	}
-	if len(routes) > 0 || *clearRoutes || *proxy == "none" {
+	if len(routes)+len(developmentRoutes) > 0 || *clearRoutes || *proxy == "none" {
 		config.Routes = []stack.Route{}
-		for _, value := range routes {
+		for _, value := range append(routes, developmentRoutes...) {
 			route, err := stack.ParseRoute(value)
 			if err != nil {
 				return err
 			}
+			if len(developmentRoutes) > 0 || route.TLS == "local" {
+				route.Development = &stack.Endpoint{Host: route.Host, TLS: route.TLS}
+				route.Host, route.TLS = "", ""
+			}
 			config.Routes = append(config.Routes, route)
 		}
+	}
+	if err := setProductionRoutes(config.Routes, productionRoutes); err != nil {
+		return err
 	}
 	if !*noInteraction {
 		config, err = wizard(term, dir, config, old != nil)
@@ -237,7 +296,39 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	return nil
 }
 
-func printSummary(term *ui.Terminal, config stack.Config) {
+func setProductionRoutes(routes []stack.Route, values []string) error {
+	seen := map[string]bool{}
+	for _, value := range values {
+		development, production, ok := strings.Cut(value, "=")
+		development = strings.ToLower(strings.TrimSpace(development))
+		if !ok || !stack.ValidHost(development) {
+			return fmt.Errorf("invalid production route %q; use DEV_HOST=PROD_HOST[,TLS]", value)
+		}
+		if seen[development] {
+			return fmt.Errorf("duplicate production setting for %s", development)
+		}
+		seen[development] = true
+		index := slices.IndexFunc(routes, func(route stack.Route) bool {
+			return route.Endpoint(stack.Development).Host == development
+		})
+		if index < 0 {
+			return fmt.Errorf("production route refers to unknown development hostname %s", development)
+		}
+		route := &routes[index]
+		route.Development = route.Endpoint(stack.Development)
+		route.Host, route.TLS, route.Production = "", "", nil
+		if production != "" {
+			host, mode, explicit := strings.Cut(production, ",")
+			if !explicit {
+				mode = "public"
+			}
+			route.Production = &stack.Endpoint{Host: strings.ToLower(strings.TrimSpace(host)), TLS: mode}
+		}
+	}
+	return nil
+}
+
+func printSummary(term *ui.Terminal, config stack.Config, environments ...string) {
 	term.Section("Stack")
 	term.Table([]string{"Network", "Reverse proxy"}, [][]string{{config.Network, config.Proxy.Provider}})
 	for _, group := range catalog.Groups {
@@ -253,13 +344,23 @@ func printSummary(term *ui.Terminal, config stack.Config) {
 			term.Table([]string{"Service", "Provider"}, rows)
 		}
 	}
-	if len(config.Routes) > 0 {
-		term.Section("Proxy routes")
-		rows := [][]string{}
-		for _, route := range config.Routes {
-			rows = append(rows, []string{stack.RouteURL(config.Proxy, route), fmt.Sprintf("%s:%d", route.Service, route.Port), route.Protocol, route.TLS})
+	printProxyRoutes(term, config, environments...)
+}
+
+func printProxyRoutes(term *ui.Terminal, config stack.Config, environments ...string) {
+	rows := [][]string{}
+	if len(environments) == 0 {
+		environments = []string{stack.Development, stack.Production}
+	}
+	for _, environment := range environments {
+		effective := config.ForEnvironment(environment)
+		for _, route := range effective.Routes {
+			rows = append(rows, []string{environment, stack.RouteURL(effective.Proxy, route), fmt.Sprintf("%s:%d", route.Service, route.Port), route.Protocol, route.TLS})
 		}
-		term.Table([]string{"Public URL", "Upstream", "Protocol", "TLS"}, rows)
+	}
+	if len(rows) > 0 {
+		term.Section("Proxy routes")
+		term.Table([]string{"Environment", "URL", "Upstream", "Protocol", "TLS"}, rows)
 	}
 }
 
@@ -340,6 +441,7 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		term.Table([]string{"Image", "Result"}, rows)
 	case "release":
 		term.Banner("Ship Stack  /  Release", project.Config.Name)
+		printProxyRoutes(term, project.Config, stack.Production)
 		path, err := project.Release(ctx, docker, tag, version, noEnv)
 		if err != nil {
 			return err
@@ -380,7 +482,7 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 			return err
 		}
 		term.Status("Shared services are running")
-		printSummary(term, project.Config)
+		printSummary(term, project.Config, stack.Development)
 	case "down":
 		term.Banner("Ship Stack  /  Stop", project.Config.Name)
 		if err := docker.Compose(ctx, "down", "--remove-orphans"); err != nil {

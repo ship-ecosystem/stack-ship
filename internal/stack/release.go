@@ -103,7 +103,10 @@ func (p *Project) BuildProduction(ctx context.Context, docker Docker) ([]string,
 
 func (p *Project) ValidateProduction() error {
 	_, _, err := p.productionSettings()
-	return err
+	if err != nil {
+		return err
+	}
+	return p.validateCertificates(Production)
 }
 
 func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
@@ -115,7 +118,7 @@ func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
 	if err != nil {
 		return nil, releaseEnv{}, fmt.Errorf("%s: invalid settings", ProductionEnv)
 	}
-	settings := releaseSettings(p.Plan.Compose, values)
+	settings := releaseSettings(p.productionPlan.Compose, values)
 	for _, key := range settings.Keys {
 		if !envName.MatchString(key) {
 			return nil, releaseEnv{}, fmt.Errorf("%s: invalid Ship release setting name %q", ProductionEnv, key)
@@ -130,8 +133,8 @@ func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
 	if len(missing) > 0 {
 		return nil, releaseEnv{}, fmt.Errorf("set %s in %s or rerun ./ship init", strings.Join(missing, ", "), ProductionEnv)
 	}
-	for _, key := range sortedKeys(p.Plan.Settings) {
-		if err := p.Plan.Settings[key].validate(key, values[key]); err != nil {
+	for _, key := range sortedKeys(p.productionPlan.Settings) {
+		if err := p.productionPlan.Settings[key].validate(key, values[key]); err != nil {
 			return nil, releaseEnv{}, fmt.Errorf("%s: %w", ProductionEnv, err)
 		}
 	}
@@ -142,19 +145,22 @@ func (p *Project) production(tag string) (*production, error) {
 	if err := p.validateFiles(); err != nil {
 		return nil, err
 	}
+	if len(p.Config.Services) == 0 && len(p.Config.ForEnvironment(Production).Routes) == 0 {
+		return nil, errors.New("configure a production proxy endpoint or select shared services before building a production release")
+	}
 	data, settings, err := p.productionSettings()
 	if err != nil {
 		return nil, err
 	}
 	var model map[string]any
-	if err := yaml.Unmarshal(p.Plan.Compose, &model); err != nil {
+	if err := yaml.Unmarshal(p.productionPlan.Compose, &model); err != nil {
 		return nil, err
 	}
-	overrides, err := p.proxyOverrides()
+	overrides, err := p.proxyConfiguration(Production, false)
 	if err != nil {
 		return nil, err
 	}
-	assets := maps.Clone(p.Plan.Assets)
+	assets := maps.Clone(p.productionPlan.Assets)
 	if overrides != nil {
 		for _, file := range overrides.files {
 			assets[proxyAssets+"/"+file.name] = file.data
@@ -318,7 +324,7 @@ func (p *Project) Release(ctx context.Context, docker Docker, tag, version strin
 		path := EnvFile
 		m.Env.File = &path
 	}
-	for _, route := range p.Config.Routes {
+	for _, route := range p.Config.ForEnvironment(Production).Routes {
 		if route.TLS != "files" || noEnv {
 			continue
 		}
@@ -472,9 +478,10 @@ func (p *Project) releaseManifest(ctx context.Context, docker Docker, b *product
 		}
 		m.Platform = strings.TrimSpace(string(output))
 	}
-	if p.Config.Proxy.Provider != "none" {
+	production := p.Config.ForEnvironment(Production)
+	if production.Proxy.Provider != "none" {
 		for _, port := range []int{80, 443} {
-			for _, route := range p.Config.Routes {
+			for _, route := range production.Routes {
 				if (port == 80 && route.TLS != "files") || (port == 443 && route.TLS != "off") {
 					m.HTTP = append(m.HTTP, releaseHTTP{Service: ProxyName, Port: port, Role: "site"})
 					break
@@ -487,7 +494,7 @@ func (p *Project) releaseManifest(ctx context.Context, docker Docker, b *product
 		for _, entry := range provider.Profile.HTTP {
 			var urlSetting *string
 			name := envPrefix(service) + strings.TrimPrefix(entry.URLSetting, "SHIPSEED_")
-			if _, found := p.Plan.Settings[name]; found {
+			if _, found := p.productionPlan.Settings[name]; found {
 				urlSetting = &name
 			}
 			m.HTTP = append(m.HTTP, releaseHTTP{Service: service, Port: entry.Port, Role: entry.Role, Health: entry.Health, URLSetting: urlSetting})

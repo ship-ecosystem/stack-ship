@@ -75,7 +75,7 @@ func TestTraefikOverrideFilesReportSchemaErrors(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(project.Dir, test.source), []byte(test.content), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			_, err := project.proxyOverrides()
+			_, err := project.proxyConfiguration(Development, false)
 			if err == nil || !strings.Contains(err.Error(), test.source) || !strings.Contains(err.Error(), test.detail) {
 				t.Fatalf("expected an error naming %s and %s, got %v", test.source, test.detail, err)
 			}

@@ -20,7 +20,7 @@ func help(term *ui.Terminal) {
 		title string
 		rows  [][]string
 	}{
-		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Diagnose Docker, network, and container health"}}},
+		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Diagnose Docker, network, and container health"}, {"tls export-ca", "Export the public development certificate authority"}}},
 		{"Run", [][]string{{"up", "Start the shared stack and wait for services"}, {"down", "Stop the stack and keep its network and data"}, {"ps", "Show running and stopped services"}, {"logs", "View logs from the stack or a single service"}}},
 		{"Deliver", [][]string{{"build", "Build the production images locally"}, {"release", "Export a portable release with pinned images and a Ship manifest"}}},
 		{"Global options", [][]string{{"--project-directory DIR", "Select the stack folder"}, {"--version", "Show the installed version"}, {"--help", "Show this guide"}}},
@@ -129,16 +129,22 @@ func printNext(term *ui.Terminal, config stack.Config) {
 		term.Hint("Set externalNetwork to " + config.Network + " in each app's ship.json.")
 		term.Hint("Find each app's connection values under CONNECT_<SERVICE>_ in .env or .env.production.")
 	}
-	var manual, automatic bool
-	for _, route := range config.Routes {
-		manual = manual || route.TLS == "files"
-		automatic = automatic || route.TLS == "public"
+	var manual, automatic, local bool
+	for _, environment := range []string{stack.Development, stack.Production} {
+		for _, route := range config.ForEnvironment(environment).Routes {
+			manual = manual || route.TLS == "files"
+			automatic = automatic || route.TLS == "public"
+			local = local || route.TLS == "local"
+		}
+	}
+	if local {
+		term.Hint("After up, run ./ship tls export-ca --output dev-ca.pem to configure client trust.")
 	}
 	if manual {
 		term.Hint("Add your certificate and key pairs under certs/ before starting the proxy.")
 	}
 	if automatic {
-		term.Hint("Point each public hostname at this host and make ports 80 and 443 reachable.")
+		term.Hint("Point each public hostname at its deployment host and make ports 80 and 443 reachable.")
 	}
 	term.Hint("./ship release --tag 1.0.0  ·  Package a deployment using .env.production.")
 }

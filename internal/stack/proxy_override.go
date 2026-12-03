@@ -33,13 +33,22 @@ type proxyOverrides struct {
 	sources []string
 	files   []proxyFile
 	image   string
+	config  Config
 }
 
-func (p *Project) proxyOverrides() (*proxyOverrides, error) {
+type proxyFragment struct {
+	name string
+	data []byte
+}
+
+type proxyLayers map[string][]proxyFragment
+
+func (p *Project) proxyConfiguration(environment string, includeBase bool) (*proxyOverrides, error) {
+	config := p.Config.ForEnvironment(environment)
 	var names []string
 	var files []proxyFile
 	var image string
-	switch p.Config.Proxy.Provider {
+	switch config.Proxy.Provider {
 	case "caddy":
 		names = []string{"Caddyfile.override"}
 		files = []proxyFile{{name: "Caddyfile", target: "/etc/caddy/Caddyfile"}}
@@ -53,44 +62,45 @@ func (p *Project) proxyOverrides() (*proxyOverrides, error) {
 		files = []proxyFile{{name: "traefik.yml", target: traefikConfigPath}, {name: "routes.yml", target: traefikRoutesPath}}
 		image = traefikImage
 	}
-	overrides := map[string][]byte{}
+	overrides := proxyLayers{}
 	var present []string
 	for _, name := range names {
-		data, err := optionalFile(filepath.Join(p.Dir, name))
-		if err != nil {
-			return nil, err
-		}
-		if data != nil {
-			overrides[name] = data
-			present = append(present, name)
+		for _, source := range []string{name, strings.TrimSuffix(name, ".override") + "." + environment + ".override"} {
+			data, err := optionalFile(filepath.Join(p.Dir, source))
+			if err != nil {
+				return nil, err
+			}
+			if data != nil {
+				overrides[name] = append(overrides[name], proxyFragment{name: source, data: data})
+				present = append(present, source)
+			}
 		}
 	}
-	if len(present) == 0 {
+	if config.Proxy.Provider == "none" || (!includeBase && len(present) == 0 && len(localHosts(config)) == 0) {
 		return nil, nil
 	}
 	plan := &Plan{Assets: map[string][]byte{}}
-	if _, _, err := plan.proxy(p.Config, overrides); err != nil {
-		return nil, err
+	if _, _, err := plan.proxy(config, overrides); err != nil {
+		return nil, fmt.Errorf("merge %s: %w", strings.Join(present, ", "), err)
 	}
 	for i, file := range files {
 		files[i].data = plan.Assets[proxyAssets+"/"+file.name]
 	}
-	return &proxyOverrides{sources: present, image: image, files: files}, nil
+	return &proxyOverrides{sources: present, image: image, files: files, config: config}, nil
 }
 
-func mergeProxyYAML(base map[string]any, name string, overrides map[string][]byte) error {
-	if len(overrides[name]) == 0 {
-		return nil
+func mergeProxyYAML(base map[string]any, layers []proxyFragment) error {
+	for _, fragment := range layers {
+		decoder := yaml.NewDecoder(bytes.NewReader(fragment.data))
+		var overlay map[string]any
+		if err := decoder.Decode(&overlay); err != nil && err != io.EOF {
+			return fmt.Errorf("%s: %w", fragment.name, err)
+		}
+		if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
+			return fmt.Errorf("%s must contain one YAML mapping", fragment.name)
+		}
+		mergeProxyMapping(base, overlay)
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader(overrides[name]))
-	var overlay map[string]any
-	if err := decoder.Decode(&overlay); err != nil && err != io.EOF {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
-		return fmt.Errorf("%s must contain one YAML mapping", name)
-	}
-	mergeProxyMapping(base, overlay)
 	return nil
 }
 
@@ -106,20 +116,23 @@ func mergeProxyMapping(base, overlay map[string]any) {
 	}
 }
 
-func (p *Project) CheckProxyOverrides(ctx context.Context, docker Docker) (string, error) {
-	overrides, err := p.proxyOverrides()
+func (p *Project) CheckProxyOverrides(ctx context.Context, docker Docker, environment string) (string, error) {
+	if p.Config.ForEnvironment(environment).Proxy.Provider == "none" {
+		return "No proxy routes configured", nil
+	}
+	overrides, err := p.proxyConfiguration(environment, true)
 	if err != nil {
 		return "", err
 	}
-	if overrides == nil {
-		return "No proxy override files found", nil
+	detail := "Validated the generated proxy configuration"
+	if len(overrides.sources) > 0 {
+		detail = "Validated with " + strings.Join(overrides.sources, ", ")
 	}
-	names := strings.Join(overrides.sources, ", ")
-	return "Local and release config validated with " + names, overrides.validate(ctx, docker, p)
+	return detail, overrides.validate(ctx, docker, p)
 }
 
 func (p *Project) UseProxyOverrides(ctx context.Context, docker *Docker) error {
-	overrides, err := p.proxyOverrides()
+	overrides, err := p.proxyConfiguration(Development, false)
 	if err != nil || overrides == nil {
 		return err
 	}
@@ -128,6 +141,13 @@ func (p *Project) UseProxyOverrides(ctx context.Context, docker *Docker) error {
 	}
 	var mounts []string
 	revision := sha256.New()
+	if hosts := localHosts(overrides.config); len(hosts) > 0 && overrides.config.Proxy.Provider != "caddy" {
+		certs, err := prepareLocalTLS(p.Dir, hosts)
+		if err != nil {
+			return err
+		}
+		revision.Write(certs)
+	}
 	for _, file := range overrides.files {
 		fmt.Fprintf(revision, "%s:%d\n", file.name, len(file.data))
 		revision.Write(file.data)
@@ -210,7 +230,14 @@ func (o *proxyOverrides) validate(ctx context.Context, docker Docker, p *Project
 		}
 		args = append(args, "--volume", source+":"+file.target+":ro")
 	}
-	for _, route := range p.Config.Routes {
+	if hosts := localHosts(o.config); len(hosts) > 0 && o.config.Proxy.Provider != "caddy" {
+		if _, err := prepareLocalTLS(dir, hosts); err != nil {
+			return err
+		}
+		sites := filepath.Join(dir, filepath.FromSlash(localTLSDir), "sites")
+		args = append(args, "--volume", sites+":"+localTLSMount+":ro")
+	}
+	for _, route := range o.config.Routes {
 		if route.TLS != "files" {
 			continue
 		}
@@ -230,7 +257,10 @@ func (o *proxyOverrides) validate(ctx context.Context, docker Docker, p *Project
 	args = append(args, o.image)
 	args = append(args, command...)
 	if _, err := docker.capture(ctx, args...); err != nil {
-		return fmt.Errorf("%s with %s: %w", p.Config.Proxy.Provider, strings.Join(o.sources, ", "), err)
+		if len(o.sources) > 0 {
+			return fmt.Errorf("%s with %s: %w", o.config.Proxy.Provider, strings.Join(o.sources, ", "), err)
+		}
+		return fmt.Errorf("%s: %w", o.config.Proxy.Provider, err)
 	}
 	return nil
 }

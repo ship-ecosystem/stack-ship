@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,9 +20,10 @@ import (
 const EnvFile = ".env"
 
 type Project struct {
-	Dir    string
-	Config Config
-	Plan   *Plan
+	Dir            string
+	Config         Config
+	Plan           *Plan
+	productionPlan *Plan
 }
 
 func Open(dir string) (*Project, error) {
@@ -45,7 +47,11 @@ func Prepare(dir string, config Config) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Project{Dir: dir, Config: config, Plan: plan}, nil
+	production, err := buildPlan(config.ForEnvironment(Production))
+	if err != nil {
+		return nil, err
+	}
+	return &Project{Dir: dir, Config: config, Plan: plan, productionPlan: production}, nil
 }
 
 func (p *Project) GeneratedFiles() []string {
@@ -148,8 +154,8 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 }
 
 func sameConfig(a, b Config) bool {
-	return a.Name == b.Name && a.Network == b.Network && a.Proxy == b.Proxy &&
-		maps.Equal(a.Services, b.Services) && slices.Equal(a.Routes, b.Routes)
+	return a.Name == b.Name && a.Network == b.Network && reflect.DeepEqual(a.Proxy, b.Proxy) &&
+		maps.Equal(a.Services, b.Services) && reflect.DeepEqual(a.Routes, b.Routes)
 }
 
 func appendLine(data []byte, line string) []byte {
@@ -231,7 +237,11 @@ func (p *Project) ValidateGenerated() error {
 			return fmt.Errorf(".env: %w; rerun ./ship init to refresh old generated credentials", err)
 		}
 	}
-	for _, route := range p.Config.Routes {
+	return p.validateCertificates(Development)
+}
+
+func (p *Project) validateCertificates(environment string) error {
+	for _, route := range p.Config.ForEnvironment(environment).Routes {
 		if route.TLS != "files" {
 			continue
 		}
