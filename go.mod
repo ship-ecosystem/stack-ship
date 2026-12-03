@@ -7,4 +7,7 @@ require (
 	golang.org/x/term v0.47.0
 )
 
-require golang.org/x/sys v0.49.0 // indirect
+require (
+	github.com/joho/godotenv v1.5.1
+	golang.org/x/sys v0.49.0 // indirect
+)
