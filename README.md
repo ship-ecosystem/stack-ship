@@ -4,26 +4,20 @@ Shared Docker Compose infrastructure for applications that ship independently. R
 
 ## Install
 
-On Linux or macOS, run the installer from the shared stack directory. It verifies the downloaded archive against the release's SHA-256 manifest, installs the executable in `~/.local/bin` by default, and creates an executable `ship` file in your project. Use `--project-directory DIR` to put the launcher in a different project.
+On Linux or macOS, run the installer from the parent directory where you want the shared stack. Set `INSTALL_URL` to the `install.sh` asset URL from a Ship Stack release. The installer verifies the archive against the release's SHA-256 manifest, creates the directory selected by `-o`, and installs the Ship Stack executable as `ship` inside it. Use `--version vX.Y.Z` to pin a release.
 
 ```sh
-curl -fsSL "$INSTALL_URL" | sh -s -- --version v0.1.0
+curl -fsSL "$INSTALL_URL" | sh -s -- -o application_stack
 ```
 
-On Windows, extract `ship-stack.exe` from the matching release archive and put it on your PATH. You can build from this checkout with Go 1.26 or later.
-
-```sh
-go build -o bin/ship-stack ./cmd/ship-stack
-```
-
-Use Docker Engine or Docker Desktop with Linux containers and a Compose plugin that supports `--progress` and `up --wait`. Go is needed only to build from source. You can run the binary directly as `ship-stack`. The launcher resolves all project files relative to its own location, including when invoked from a different working directory.
+On Windows, extract `ship.exe` from the matching release archive into your project folder and run `./ship.exe` from PowerShell. Use Docker Engine or Docker Desktop with Linux containers and a Compose plugin that supports `--progress` and `up --wait`. The installed executable looks for project files beside itself, even when invoked from a different working directory.
 
 ## Start a stack
 
-Create a folder for the shared stack next to your app repositories. Run the installer there, or run your source-built `ship-stack --project-directory DIR launcher` once.
+Enter the folder created by the installer and run `init` to generate the Compose, environment, and other stack files there.
 
 ```sh
-cd acme-infra
+cd application_stack
 ./ship init
 ./ship check
 ./ship up
@@ -135,7 +129,7 @@ http:
 | `docker/ship-stack/` | Generated Dockerfiles, service bootstrap scripts, proxy configuration, and offline schema copies |
 | `.env` and `.env.production` | Private local and release settings |
 | `.env.example` and `.env.production.example` | Shareable templates with supported settings, grouped connection defaults, and blank credentials |
-| `ship` | Executable project launcher |
+| `ship` | Project-local Ship Stack executable, installed before `init` |
 | `docker-compose.override.yml` | Optional Compose overrides for the local stack |
 
 Rerun `./ship init` to update the generated files, or use `./ship init --no-interaction` to refresh them with the saved choices. Init preserves explicit private settings and marks settings as added, updated, kept, or removed in the report. The report masks credentials. Production credentials start with the local values so existing volumes continue to work, and you can set independent values in `.env.production`. To rotate a password for a running service, update it at the provider and change the application settings together.
@@ -144,7 +138,7 @@ When upgrading an existing stack, rerun init to move generated connection settin
 
 `./ship check` validates the config, environment, generated files, and effective Compose settings. `./ship doctor` adds Docker version, network, container state, and health information. Use `ps` for the service table and `logs --follow` for log output. `up` creates or adopts the external Docker bridge and waits for services. `down` stops containers and preserves the network and named volumes.
 
-Run `./ship help` for the command guide and `./ship help release` for command options. The direct binary accepts `--project-directory DIR` before the command.
+Run `./ship help` for the command guide and `./ship help release` for command options. Use `--project-directory DIR` before the command to override the project location.
 
 ## Build and release
 
@@ -158,7 +152,7 @@ Run `./ship help` for the command guide and `./ship help release` for command op
 
 Image builds show a single progress line with the current stage. A failed build prints the path to its private build log. Set `SHIP_BUILD_OUTPUT=full` to stream Docker's build output. Ship Stack refreshes upstream build images by tag and keeps stateful providers on their compatible release lines. Where the published image still has outdated system libraries, Ship Stack builds a patched image and refreshes the package upgrade layer daily. The PostgreSQL, MariaDB, MySQL, and MongoDB images also rebuild their `gosu` helper on the patched Go toolchain.
 
-By default the release includes the private settings and any supplied TLS files. With `--no-env`, supply those files at the destination. On that host, follow the README in the release folder to create or adopt the external network, load the images, and start the stack. The release uses the stack's existing Compose project name, so deploying on the same Docker host can reuse its named volumes.
+Upload the complete `dist/ship/<tag>/` folder to the production server. By default it includes the private settings and any supplied TLS files. With `--no-env`, supply those files at the destination. Follow the included README on the production server to create or adopt the external network, load the images, and start the stack. The release uses the stack's existing Compose project name, so deploying on the same Docker host can reuse its named volumes.
 
 ## Development and testing
 
@@ -173,7 +167,7 @@ scripts/smoke.sh ./bin/ship-stack
 
 Unit tests exercise generation for every listed provider, connection settings, proxy rendering, and safe regeneration. With the Compose plugin installed, they also run `docker compose config` against the generated files. The smoke script needs a running Docker engine and registry access. It starts two PostgreSQL instances plus Redis, SeaweedFS, and Garage and serves a test app from a second Compose project through Caddy, NGINX, and Traefik. It verifies the consolidated connection settings, database role, cache, and retention of the network and volume after shutdown. Set `SHIP_STACK_SMOKE_PORT` if port 18080 is in use.
 
-To verify the wizard manually, create the launcher in a temporary folder with `bin/ship-stack --project-directory DIR launcher`, then run `./ship init` from that folder. Select providers from two groups, configure a Caddy route, go back once with Ctrl+U, confirm the review, then run `./ship check`. Run `init` again and press Ctrl+C before confirming to check that it preserves your saved choices.
+To verify the wizard manually, copy the source-built binary into a temporary folder as `ship`, then run `./ship init` there. Select providers from two groups, configure a Caddy route, go back once with Ctrl+U, confirm the review, then run `./ship check`. Run `init` again and press Ctrl+C before confirming to check that it preserves your saved choices.
 
 To package a release locally, run `scripts/build-release.sh v0.1.0`. It writes Linux, macOS, and Windows archives for amd64 and arm64, the installer, and `SHA256SUMS` to `dist/`. The release workflow publishes these assets when a matching tag is pushed to the project repository.
 
@@ -181,11 +175,11 @@ To exercise the POSIX installer from local assets before publishing:
 
 ```sh
 release_root=$(mktemp -d)
-scripts/build-release.sh v0.1.0 "$release_root/download/v0.1.0"
-mkdir "$release_root/project"
-SHIP_STACK_RELEASE_ROOT="file://$release_root" sh ./install.sh \
-  --version v0.1.0 --bin-dir "$release_root/bin" --project-directory "$release_root/project"
-"$release_root/project/ship" --version
+assets="$release_root/download/v0.1.0"
+scripts/build-release.sh v0.1.0 "$assets"
+curl -fsSL "file://$assets/install.sh" |
+  SHIP_STACK_RELEASE_ROOT="file://$release_root" sh -s -- -o "$release_root/application_stack" --version v0.1.0
+"$release_root/application_stack/ship" --version
 ```
 
 The shared service-variable catalog is copied from `com.ship.spec`. The standalone provider definitions originate from Ruby Ship and use independent Docker build contexts and stack-specific credentials. The shared service contract check in CI catches drift from the spec.

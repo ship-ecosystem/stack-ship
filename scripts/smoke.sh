@@ -5,6 +5,7 @@ binary=${1:-ship-stack}
 case "$binary" in
 	/*) ;;
 	*/*) binary=$(pwd)/$binary ;;
+	*) binary=$(command -v "$binary") ;;
 esac
 port=${SHIP_STACK_SMOKE_PORT:-18080}
 docker info --format '{{.ServerVersion}}' >/dev/null
@@ -29,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-"$binary" --project-directory "$stack" launcher
+cp "$binary" "$stack/ship"
 
 printf '%s\n' "ship-stack smoke ok" > "$app/index.html"
 cat > "$app/compose.yml" <<YAML
