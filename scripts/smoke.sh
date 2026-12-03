@@ -7,6 +7,7 @@ case "$binary" in
 	*/*) binary=$(pwd)/$binary ;;
 esac
 port=${SHIP_STACK_SMOKE_PORT:-18080}
+docker info --format '{{.ServerVersion}}' >/dev/null
 tmp=$(mktemp -d)
 token=$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
 network=ship-stack-smoke-$token
@@ -25,7 +26,6 @@ cleanup() {
 	docker network rm "$network" >/dev/null 2>&1 || true
 	rm -rf "$tmp"
 }
-docker info --format '{{.ServerVersion}}' >/dev/null
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM

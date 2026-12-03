@@ -134,6 +134,10 @@ func (p *Plan) service(config Config, name, key string, provider catalog.Provide
 		password := "${SHIPSEED_REDIS_PASSWORD:?cache password required}"
 		environment["REDISCLI_AUTH"] = password
 		raw["command"] = append(slices.Clone(raw["command"].([]any)), "--requirepass", password)
+		client := key + "-cli"
+		health := maps.Clone(raw["healthcheck"].(map[string]any))
+		health["test"] = []any{"CMD-SHELL", client + " ping | grep -qx PONG"}
+		raw["healthcheck"] = health
 		connection["REDIS_URL"] = "redis://:" + password + "@shiphostname:6379/0"
 		connection["REDIS_PASSWORD"] = password
 	case "mongodb":
@@ -240,7 +244,11 @@ func (p *Plan) walk(name, key string, value any) any {
 }
 
 func (p *Plan) substitute(name, key, value string) string {
-	value = strings.NewReplacer("shiphostname", name, key+"-shipseed", name).Replace(value)
+	volumePrefix := key
+	if name != key {
+		volumePrefix += "-" + name
+	}
+	value = strings.NewReplacer("shiphostname", name, key+"-shipseed", volumePrefix).Replace(value)
 	return reference.ReplaceAllStringFunc(value, func(match string) string {
 		groups := reference.FindStringSubmatch(match)
 		field, operator, fallback := groups[1], groups[2], groups[3]
@@ -257,10 +265,13 @@ func (p *Plan) substitute(name, key, value string) string {
 	})
 }
 
-func secret() (string, error) {
+func secret(setting string) (string, error) {
 	data := make([]byte, 24)
 	if _, err := rand.Read(data); err != nil {
 		return "", err
+	}
+	if strings.HasSuffix(setting, "_AWS_ACCESS_KEY_ID") {
+		return "AK" + hex.EncodeToString(data[:9]), nil
 	}
 	// The leading characters also meet SQL Server's complexity policy.
 	// Keep generated values URL-safe for connection URLs and shell-free exports.

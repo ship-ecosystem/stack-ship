@@ -55,6 +55,9 @@ func TestEveryProviderGeneratesStandaloneCompose(t *testing.T) {
 	if db == "" || admin == "" || other == "" || db == admin || db == other {
 		t.Fatal("expected independent database and admin credentials per instance")
 	}
+	if !bytes.Contains(project.Plan.Compose, []byte("postgres-reporting_data")) {
+		t.Fatal("the volume for a named instance should include the provider identity")
+	}
 	if bytes.Contains(project.Plan.Compose, []byte(db)) {
 		t.Fatal("application password leaked into Compose")
 	}

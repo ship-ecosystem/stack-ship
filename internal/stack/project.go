@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -91,7 +92,7 @@ func (p *Project) Save(previous *Config) error {
 		if setting.Secret {
 			example = append(example, []byte(key+"=\n")...)
 			if values[key] == "" {
-				value, err := secret()
+				value, err := secret(key)
 				if err != nil {
 					return err
 				}
@@ -240,7 +241,7 @@ func (p *Project) write(name string, data []byte, mode fs.FileMode) error {
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(old, data) && (mode != 0o600 || file.Mode().Perm() == 0o600) {
+		if bytes.Equal(old, data) && (runtime.GOOS == "windows" || mode != 0o600 || file.Mode().Perm() == 0o600) {
 			return nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

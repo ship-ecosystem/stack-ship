@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -416,7 +415,7 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 	case "logs":
 		return docker.Compose(ctx, append([]string{"logs"}, args...)...)
 	default:
-		return io.ErrUnexpectedEOF
+		return fmt.Errorf("unknown lifecycle command %q", action)
 	}
 	return nil
 }
