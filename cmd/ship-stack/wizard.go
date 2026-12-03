@@ -273,28 +273,86 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 }
 
 func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index int) (stack.Route, error) {
-	var initial string
-	if route.Host != "" {
-		initial = route.Input()
+	if route.Protocol == "" {
+		route.Protocol = "http"
 	}
-	detail := "HOST=SERVICE:PORT[,PROTOCOL[,TLS]] · Example api.localhost=api-web:3000"
-	_, err := term.Text("Route hostname and upstream", detail, initial, func(value string) error {
-		parsed, err := stack.ParseRoute(value)
-		if err != nil {
-			return err
-		}
-		if err := parsed.Validate(config.Proxy); err != nil {
-			return err
-		}
-		for i, existing := range config.Routes {
-			if i != index && existing.Host == parsed.Host {
-				return fmt.Errorf("route for %s already exists", parsed.Host)
+	steps := []func() error{
+		func() error {
+			host, err := term.Text("Public hostname", "Example api.localhost for local use or api.example.com for public DNS.", route.Host, func(value string) error {
+				host := strings.ToLower(value)
+				if !stack.ValidHost(host) {
+					return errors.New("Enter a hostname without a scheme, path, or port.")
+				}
+				for i, existing := range config.Routes {
+					if i != index && existing.Host == host {
+						return fmt.Errorf("a route for %s already exists", host)
+					}
+				}
+				return nil
+			})
+			if err == nil {
+				route.Host = strings.ToLower(host)
 			}
+			return err
+		},
+		func() error {
+			var initial string
+			if route.Service != "" {
+				initial = fmt.Sprintf("%s:%d", route.Service, route.Port)
+			}
+			_, err := term.Text("Upstream service and port", "Example api-web:3000. Use the service name and its container port.", initial, func(value string) error {
+				service, portText, found := strings.Cut(value, ":")
+				port, err := strconv.Atoi(portText)
+				if !found || err != nil || !stack.ValidUpstream(service, port) {
+					return errors.New("Enter a lowercase service name and container port.")
+				}
+				route.Service, route.Port = service, port
+				return nil
+			})
+			return err
+		},
+		func() error {
+			protocol, err := term.Select("Upstream protocol", "How the proxy connects to the upstream container.", []ui.Option{
+				{Key: "http", Label: "HTTP", Detail: "Web apps, APIs and WebSockets"},
+				{Key: "https", Label: "HTTPS", Detail: "TLS to the upstream"},
+				{Key: "grpc", Label: "gRPC", Detail: "Cleartext HTTP/2 to the upstream"},
+				{Key: "grpcs", Label: "gRPC over TLS", Detail: "HTTP/2 over TLS to the upstream"},
+			}, route.Protocol)
+			if err == nil {
+				route.Protocol = protocol
+			}
+			return err
+		},
+		func() error {
+			options := []ui.Option{
+				{Key: "off", Label: "Off", Detail: "Plain HTTP listener"},
+				{Key: "public", Label: "Automatic public HTTPS", Detail: "Certificate issued via ACME"},
+				{Key: "files", Label: "Certificate files", Detail: "Provide .crt and .key in certs/"},
+			}
+			available := slices.DeleteFunc(options, func(option ui.Option) bool {
+				check := route
+				check.TLS = option.Key
+				return check.Validate(config.Proxy) != nil
+			})
+			mode, err := term.Select("Public TLS mode", "Choose how clients connect to the proxy for "+route.Host+".", available, route.TLS)
+			if err == nil {
+				route.TLS = mode
+			}
+			return err
+		},
+	}
+	for position := 0; position < len(steps); {
+		err := steps[position]()
+		if errors.Is(err, ui.Back) && position > 0 {
+			position--
+			continue
 		}
-		route = parsed
-		return nil
-	})
-	return route, err
+		if err != nil {
+			return route, err
+		}
+		position++
+	}
+	return route, nil
 }
 
 func previewLines(project *stack.Project) []string {

@@ -148,16 +148,27 @@ func (c Config) Validate() error {
 
 func validPort(port int) bool { return port > 0 && port <= 65535 }
 
-func (r Route) Validate(proxy Proxy) error {
-	if len(r.Host) > 253 || r.Host == "" {
-		return fmt.Errorf("invalid route hostname %q", r.Host)
+func ValidHost(host string) bool {
+	if len(host) > 253 || host == "" {
+		return false
 	}
-	for label := range strings.SplitSeq(r.Host, ".") {
+	for label := range strings.SplitSeq(host, ".") {
 		if !domainName.MatchString(label) {
-			return fmt.Errorf("invalid route hostname %q", r.Host)
+			return false
 		}
 	}
-	if !dnsLabel.MatchString(r.Service) || r.Service == ProxyName || !validPort(r.Port) {
+	return true
+}
+
+func ValidUpstream(service string, port int) bool {
+	return dnsLabel.MatchString(service) && service != ProxyName && validPort(port)
+}
+
+func (r Route) Validate(proxy Proxy) error {
+	if !ValidHost(r.Host) {
+		return fmt.Errorf("invalid route hostname %q", r.Host)
+	}
+	if !ValidUpstream(r.Service, r.Port) {
 		return fmt.Errorf("invalid upstream %s:%d for %s", r.Service, r.Port, r.Host)
 	}
 	switch r.Protocol {
@@ -217,8 +228,4 @@ func ParseRoute(value string) (Route, error) {
 		route.TLS = fields[2]
 	}
 	return route, nil
-}
-
-func (r Route) Input() string {
-	return fmt.Sprintf("%s=%s:%d,%s,%s", r.Host, r.Service, r.Port, r.Protocol, r.TLS)
 }

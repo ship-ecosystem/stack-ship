@@ -85,6 +85,8 @@ func parse(set *flag.FlagSet, args []string) error {
 }
 
 func run(ctx context.Context, args []string) error {
+	restore := ui.PrepareOutput(os.Stdout)
+	defer restore()
 	global := flags("ship-stack", "[--project-directory DIR] COMMAND [OPTIONS]")
 	global.Usage = func() { fmt.Fprint(global.Output(), usage) }
 	dirFlag := global.String("project-directory", ".", "Directory containing ship-stack.json")
