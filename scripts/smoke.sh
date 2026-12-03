@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+
+binary=${1:-ship-stack}
+case "$binary" in
+	/*) ;;
+	*/*) binary=$(pwd)/$binary ;;
+esac
+port=${SHIP_STACK_SMOKE_PORT:-18080}
+tmp=$(mktemp -d)
+token=$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+network=ship-stack-smoke-$token
+stack=$tmp/stack
+app=$tmp/app
+mkdir "$stack" "$app"
+stack_cli() { "$binary" --project-directory "$stack" "$@"; }
+app_compose() { docker compose --project-directory "$app" -f "$app/compose.yml" "$@"; }
+cleanup() {
+	app_compose down >/dev/null 2>&1 || true
+	if [ -f "$stack/ship-stack.json" ]; then
+		stack_cli down >/dev/null 2>&1 || true
+	fi
+	docker volume ls -q --filter "label=com.docker.compose.project=$network" |
+		while IFS= read -r volume; do docker volume rm "$volume" >/dev/null 2>&1 || true; done
+	docker network rm "$network" >/dev/null 2>&1 || true
+	rm -rf "$tmp"
+}
+docker info --format '{{.ServerVersion}}' >/dev/null
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+printf '%s\n' "ship-stack smoke ok" > "$app/index.html"
+cat > "$app/compose.yml" <<YAML
+name: $network-app
+services:
+  sample-api:
+    image: nginx:1-alpine
+    volumes:
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+    networks: [shared]
+networks:
+  shared:
+    external: true
+    name: $network
+YAML
+
+verify_route() {
+	for seconds in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		if [ "$(curl -fsS --max-time 2 -H 'Host: api.localhost' "http://127.0.0.1:$port/" 2>/dev/null)" = 'ship-stack smoke ok' ]; then
+			return 0
+		fi
+		sleep 1
+	done
+	stack_cli logs --tail 100
+	return 1
+}
+
+for proxy in caddy nginx traefik; do
+	stack_cli init --no-interaction --name "$network" --network "$network" \
+		--service postgres --service redis --service seaweedfs --proxy "$proxy" \
+		--http-port "$port" --route api.localhost=sample-api:80
+	stack_cli check
+	stack_cli up --wait-timeout 240
+	app_compose up --detach
+	verify_route
+done
+
+compose() {
+	docker compose --project-directory "$stack" --env-file "$stack/.env" -f "$stack/docker-compose.generated.yml" "$@"
+}
+compose exec -T postgres sh -ec '
+	PGPASSWORD="$SHIP_DB_PASSWORD" psql --host 127.0.0.1 --username "$SHIP_DB_USER" --dbname "$SHIP_DB_NAME" -Atc "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
+' | grep -qx f
+compose exec -T redis redis-cli ping | grep -qx PONG
+stack_cli env --service postgres --service redis --service seaweedfs --output "$stack/ship-connections-smoke.env"
+grep -qx 'DB_HOST=postgres' "$stack/ship-connections-smoke.env"
+grep -qx 'AWS_ENDPOINT=http://seaweedfs:8333' "$stack/ship-connections-smoke.env"
+stack_cli down
+docker network inspect "$network" >/dev/null
+docker volume inspect "${network}_postgres_data" >/dev/null
+printf '%s\n' "Shared network, persistent volumes, all three proxies and provider health passed."

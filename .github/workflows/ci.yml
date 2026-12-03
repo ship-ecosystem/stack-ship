@@ -1,0 +1,38 @@
+name: Quality and Compose integration
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  contract-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: ship-ecosystem/spec
+          path: .ship-spec
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: cmp internal/catalog/service-environment.json .ship-spec/contracts/service-environment.json
+      - run: go build -o ./bin/ship-stack ./cmd/ship-stack
+      - run: scripts/smoke.sh ./bin/ship-stack
