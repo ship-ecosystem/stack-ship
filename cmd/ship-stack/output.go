@@ -15,12 +15,12 @@ import (
 func help(term *ui.Terminal) {
 	term.Banner("Ship Stack", "Shared Docker infrastructure for Ship apps")
 	term.Section("Usage")
-	term.Hint("ship-stack [--project-directory DIR] COMMAND [OPTIONS]")
+	term.Hint("./ship [--project-directory DIR] COMMAND [OPTIONS]")
 	for _, group := range []struct {
 		title string
 		rows  [][]string
 	}{
-		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"launcher", "Create the project-local ./ship launcher"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Diagnose Docker, network, and container health"}}},
+		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"services", "Browse available service providers and connection keys"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Diagnose Docker, network, and container health"}}},
 		{"Run", [][]string{{"up", "Start the shared stack and wait for services"}, {"down", "Stop the stack and keep its network and data"}, {"ps", "Show running and stopped services"}, {"logs", "View logs from the stack or a single service"}}},
 		{"Deliver", [][]string{{"build", "Build the production images locally"}, {"release", "Export a portable release with pinned images and a Ship manifest"}}},
 		{"Global options", [][]string{{"--project-directory DIR", "Select the stack folder"}, {"--version", "Show the installed version"}, {"--help", "Show this guide"}}},
@@ -28,7 +28,7 @@ func help(term *ui.Terminal) {
 		term.Section(group.title)
 		term.Table([]string{"Command", "Description"}, group.rows)
 	}
-	term.Hint("Run ship-stack help COMMAND to see its options.")
+	term.Hint("Run ./ship help COMMAND to see its options.")
 }
 
 func commandHelp(term *ui.Terminal, set *flag.FlagSet, synopsis string) {

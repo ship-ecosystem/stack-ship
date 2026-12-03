@@ -32,7 +32,7 @@ func Open(dir string) (*Project, error) {
 	}
 	config, err := Load(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s is missing; run ship-stack init in %s", ConfigFile, dir)
+		return nil, fmt.Errorf("%s is missing; run ./ship init in %s", ConfigFile, dir)
 	}
 	if err != nil {
 		return nil, err
@@ -49,7 +49,7 @@ func Prepare(dir string, config Config) (*Project, error) {
 }
 
 func (p *Project) GeneratedFiles() []string {
-	files := []string{ConfigFile, StackFile, LauncherFile, ComposeFile, EnvFile, EnvFile + ".example", ProductionEnv, ProductionEnv + ".example", ".gitignore"}
+	files := []string{ConfigFile, StackFile, ComposeFile, EnvFile, EnvFile + ".example", ProductionEnv, ProductionEnv + ".example", ".gitignore"}
 	return append(files, slices.Sorted(maps.Keys(p.Plan.Assets))...)
 }
 
@@ -103,7 +103,7 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 	if err != nil {
 		return err
 	}
-	for _, pattern := range []string{"/.env", "/.env.production", "/.ship-stack/", "/.ship-stack.lock/", "/ship-connections*.env", "/certs/", "/dist/ship/"} {
+	for _, pattern := range []string{"/ship", "/ship.exe", "/.env", "/.env.production", "/.ship-stack/", "/.ship-stack.lock/", "/ship-connections*.env", "/certs/", "/dist/ship/"} {
 		if !slices.Contains(strings.Split(string(ignore), "\n"), pattern) {
 			ignore = appendLine(ignore, pattern)
 		}
@@ -208,7 +208,7 @@ func (p *Project) validateFiles() error {
 			return err
 		}
 		if !bytes.Equal(file, files[name]) {
-			return fmt.Errorf("%s is missing or out of date; rerun ship-stack init --no-interaction", name)
+			return fmt.Errorf("%s is missing or out of date; rerun ./ship init --no-interaction", name)
 		}
 	}
 	return nil
@@ -225,7 +225,7 @@ func (p *Project) ValidateGenerated() error {
 	for _, key := range slices.Sorted(maps.Keys(p.Plan.Settings)) {
 		setting := p.Plan.Settings[key]
 		if setting.Secret && values[key] == "" {
-			return fmt.Errorf("set %s in .env or rerun ship-stack init --no-interaction", key)
+			return fmt.Errorf("set %s in .env or rerun ./ship init --no-interaction", key)
 		}
 		if err := setting.validate(key, values[key]); err != nil {
 			return fmt.Errorf(".env: %w; rerun ./ship init to refresh old generated credentials", err)

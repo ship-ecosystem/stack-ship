@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string) error {
 	term := ui.New(os.Stdin, os.Stdout, false)
 	global := flags("ship-stack", "[--project-directory DIR] COMMAND [OPTIONS]")
 	global.Usage = func() { help(term) }
-	dirFlag := global.String("project-directory", ".", "Directory containing ship.json")
+	dirFlag := global.String("project-directory", "", "Override the stack directory")
 	showVersion := global.Bool("version", false, "Show version")
 	if err := global.Parse(args); err != nil {
 		return err
@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "help" {
 		args = []string{args[1], "--help"}
 	}
-	dir, err := filepath.Abs(*dirFlag)
+	dir, err := projectDirectory(*dirFlag)
 	if err != nil {
 		return err
 	}
@@ -91,12 +91,6 @@ func run(ctx context.Context, args []string) error {
 	switch command {
 	case "init":
 		return initialize(ctx, dir, args)
-	case "launcher":
-		set := flags(command, "launcher")
-		if err := parse(set, args); err != nil {
-			return err
-		}
-		return publishLauncher(term, dir)
 	case "services":
 		set := flags(command, "services")
 		if err := parse(set, args); err != nil {
@@ -107,7 +101,23 @@ func run(ctx context.Context, args []string) error {
 	case "check", "doctor", "up", "down", "ps", "logs", "build", "release":
 		return lifecycle(ctx, term, dir, command, args)
 	default:
-		return fmt.Errorf("unknown command %q; run ship-stack --help", command)
+		return fmt.Errorf("unknown command %q; run ./ship --help", command)
+	}
+}
+
+func projectDirectory(explicit string) (string, error) {
+	if explicit != "" {
+		return filepath.Abs(explicit)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(filepath.Base(executable)) {
+	case "ship", "ship.exe":
+		return filepath.Dir(executable), nil
+	default:
+		return os.Getwd()
 	}
 }
 
@@ -221,9 +231,6 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	}
 	term.Banner("Ship Stack  /  Setup complete", config.Name)
 	term.Status("Configuration and Docker files saved")
-	if err := publishLauncher(term, dir); err != nil {
-		term.Hint(err.Error())
-	}
 	printSummary(term, config)
 	printEnvironments(term, reports)
 	printNext(term, config)
@@ -390,17 +397,5 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 	default:
 		return fmt.Errorf("unknown lifecycle command %q", action)
 	}
-	return nil
-}
-
-func publishLauncher(term *ui.Terminal, dir string) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if err := stack.WriteLauncher(dir, executable); err != nil {
-		return err
-	}
-	term.Status("Project launcher ready at ./ship")
 	return nil
 }

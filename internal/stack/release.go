@@ -128,7 +128,7 @@ func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, releaseEnv{}, fmt.Errorf("set %s in %s or rerun ship-stack init", strings.Join(missing, ", "), ProductionEnv)
+		return nil, releaseEnv{}, fmt.Errorf("set %s in %s or rerun ./ship init", strings.Join(missing, ", "), ProductionEnv)
 	}
 	for _, key := range sortedKeys(p.Plan.Settings) {
 		if err := p.Plan.Settings[key].validate(key, values[key]); err != nil {

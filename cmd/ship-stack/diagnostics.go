@@ -59,7 +59,7 @@ func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, dock
 	found, err := docker.NetworkExists(ctx, project.Config.Network)
 	network := diagnostic("Shared network", project.Config.Network, err)
 	if err == nil && !found {
-		network[1], network[2] = "Warning", "Run ship-stack up to create "+project.Config.Network
+		network[1], network[2] = "Warning", "Run ./ship up to create "+project.Config.Network
 	}
 	rows = append(rows, network)
 	printChecks(term, rows)
@@ -68,7 +68,7 @@ func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, dock
 		return inspectErr
 	}
 	if !running || err != nil || !found {
-		term.Hint("Run ship-stack logs SERVICE for details and ship-stack up to start or recreate services.")
+		term.Hint("Run ./ship logs SERVICE for details and ./ship up to start or recreate services.")
 		return failure("Doctor")
 	}
 	term.Status("Every service is running.")
@@ -149,7 +149,7 @@ func showContainers(ctx context.Context, term *ui.Terminal, docker stack.Docker)
 		}
 	}
 	if len(rows) == 0 {
-		term.Hint("No services found. Run ship-stack up.")
+		term.Hint("No services found. Run ./ship up.")
 		return false, nil
 	}
 	term.StyledTable([]string{"Service", "State", "Health", "Image"}, rows, func(column int, value string) string {
