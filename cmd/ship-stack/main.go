@@ -93,6 +93,8 @@ func run(ctx context.Context, args []string) error {
 		return initialize(ctx, dir, args)
 	case "tls":
 		return exportCA(ctx, dir, args)
+	case "trust":
+		return trustedProxies(ctx, term, dir, args)
 	case "check", "doctor", "up", "down", "ps", "logs", "build", "release":
 		return lifecycle(ctx, term, dir, command, args)
 	default:
@@ -405,7 +407,12 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 		commandHelp(term, set, "logs [--follow] [--tail N] [SERVICE...]")
 		return nil
 	}
-	project, err := stack.Open(dir)
+	open := stack.Open
+	if action == "doctor" && stack.IsTrustRelease(dir) {
+		open = stack.OpenTrustRelease
+		docker.BaseComposeFile = "docker-compose.yml"
+	}
+	project, err := open(dir)
 	if err != nil {
 		if action == "check" || action == "doctor" {
 			title := "Configuration check"
@@ -417,6 +424,13 @@ func lifecycle(ctx context.Context, term *ui.Terminal, dir, action string, args 
 			return failure(title)
 		}
 		return err
+	}
+	if (action == "up" || action == "down") && project.Config.ForEnvironment(stack.Development).Proxy.Provider != "none" {
+		unlock, err := project.LockProxyUpdate(stack.Development)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	switch action {
 	case "check":

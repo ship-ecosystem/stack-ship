@@ -30,40 +30,56 @@ type proxyFile struct {
 }
 
 type proxyOverrides struct {
-	sources []string
-	files   []proxyFile
-	image   string
-	config  Config
+	sources         []string
+	files           []proxyFile
+	image           string
+	validationImage string
+	config          Config
+	recipe          proxyRecipe
+	trust           *TrustPolicy
 }
 
 type proxyFragment struct {
-	name string
-	data []byte
+	Name string
+	Data []byte
 }
 
 type proxyLayers map[string][]proxyFragment
 
+type proxyRecipe struct {
+	Config Config
+	Layers proxyLayers
+	// A deployed recipe carries only production routes. Keep their original Traefik IDs.
+	Positions []int `json:",omitempty"`
+}
+
 func (p *Project) proxyConfiguration(environment string, includeBase bool) (*proxyOverrides, error) {
-	config := p.Config.ForEnvironment(environment)
-	var names []string
-	var files []proxyFile
-	var image string
-	switch config.Proxy.Provider {
-	case "caddy":
-		names = []string{"Caddyfile.override"}
-		files = []proxyFile{{name: "Caddyfile", target: "/etc/caddy/Caddyfile"}}
-		image = caddyImage
-	case "nginx":
-		names = []string{"nginx.conf.override"}
-		files = []proxyFile{{name: "default.conf", target: "/etc/nginx/conf.d/default.conf"}}
-		image = nginxImage
-	case "traefik":
-		names = []string{"traefik.yml.override", "routes.yml.override"}
-		files = []proxyFile{{name: "traefik.yml", target: traefikConfigPath}, {name: "routes.yml", target: traefikRoutesPath}}
-		image = traefikImage
+	if p.Config.ForEnvironment(environment).Proxy.Provider == "none" {
+		return nil, nil
 	}
+	policy, err := loadTrust(p.Dir, environment)
+	if err != nil {
+		return nil, err
+	}
+	return p.proxyConfigurationWithPolicy(environment, includeBase, policy)
+}
+
+func proxyInputs(provider string) ([]string, []proxyFile, string) {
+	switch provider {
+	case "caddy":
+		return []string{"Caddyfile.override"}, []proxyFile{{name: "Caddyfile", target: "/etc/caddy/Caddyfile"}}, caddyImage
+	case "nginx":
+		return []string{"nginx.conf.override"}, []proxyFile{{name: "default.conf", target: "/etc/nginx/conf.d/default.conf"}}, nginxImage
+	case "traefik":
+		return []string{"traefik.yml.override", "routes.yml.override"}, []proxyFile{{name: "traefik.yml", target: traefikConfigPath}, {name: "routes.yml", target: traefikRoutesPath}}, traefikImage
+	default:
+		return nil, nil, ""
+	}
+}
+
+func (p *Project) proxyConfigurationWithPolicy(environment string, includeBase bool, policy *TrustPolicy) (*proxyOverrides, error) {
+	names, _, _ := proxyInputs(p.Config.ForEnvironment(environment).Proxy.Provider)
 	overrides := proxyLayers{}
-	var present []string
 	for _, name := range names {
 		for _, source := range []string{name, strings.TrimSuffix(name, ".override") + "." + environment + ".override"} {
 			data, err := optionalFile(filepath.Join(p.Dir, source))
@@ -71,33 +87,63 @@ func (p *Project) proxyConfiguration(environment string, includeBase bool) (*pro
 				return nil, err
 			}
 			if data != nil {
-				overrides[name] = append(overrides[name], proxyFragment{name: source, data: data})
-				present = append(present, source)
+				overrides[name] = append(overrides[name], proxyFragment{Name: source, Data: data})
 			}
 		}
 	}
-	if config.Proxy.Provider == "none" || (!includeBase && len(present) == 0 && len(localHosts(config)) == 0) {
+	recipe := proxyRecipe{Config: Config{Name: p.Config.Name, Network: p.Config.Network, Proxy: p.Config.Proxy, Routes: p.Config.Routes}, Layers: overrides}
+	return recipe.render(environment, includeBase, policy)
+}
+
+func (recipe proxyRecipe) render(environment string, includeBase bool, policy *TrustPolicy) (*proxyOverrides, error) {
+	config := recipe.Config
+	if recipe.Positions == nil {
+		config = config.ForEnvironment(environment)
+	} else {
+		if len(recipe.Positions) != len(config.Routes) {
+			return nil, fmt.Errorf("invalid route IDs in deployed proxy recipe")
+		}
+		config.Routes = slices.Clone(config.Routes)
+		for i, position := range recipe.Positions {
+			config.Routes[i].position = position
+		}
+	}
+	names, files, image := proxyInputs(config.Proxy.Provider)
+	var present []string
+	for _, name := range names {
+		for _, fragment := range recipe.Layers[name] {
+			present = append(present, fragment.Name)
+		}
+	}
+	if image == "" || (!includeBase && policy == nil && len(present) == 0 && len(localHosts(config)) == 0) {
 		return nil, nil
 	}
+	trust, err := policy.effective()
+	if err != nil {
+		return nil, err
+	}
 	plan := &Plan{Assets: map[string][]byte{}}
-	if _, _, err := plan.proxy(config, overrides); err != nil {
-		return nil, fmt.Errorf("merge %s: %w", strings.Join(present, ", "), err)
+	if _, _, err := plan.proxyWithTrust(config, recipe.Layers, trust); err != nil {
+		return nil, fmt.Errorf("render %s: %w", config.Proxy.Provider, err)
 	}
 	for i, file := range files {
 		files[i].data = plan.Assets[proxyAssets+"/"+file.name]
 	}
-	return &proxyOverrides{sources: present, image: image, files: files, config: config}, nil
+	if trust != nil {
+		files = append(files, trust.files(config.Proxy.Provider)...)
+	}
+	return &proxyOverrides{sources: present, image: image, files: files, config: config, recipe: recipe, trust: policy}, nil
 }
 
 func mergeProxyYAML(base map[string]any, layers []proxyFragment) error {
 	for _, fragment := range layers {
-		decoder := yaml.NewDecoder(bytes.NewReader(fragment.data))
+		decoder := yaml.NewDecoder(bytes.NewReader(fragment.Data))
 		var overlay map[string]any
 		if err := decoder.Decode(&overlay); err != nil && err != io.EOF {
-			return fmt.Errorf("%s: %w", fragment.name, err)
+			return fmt.Errorf("%s: %w", fragment.Name, err)
 		}
 		if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
-			return fmt.Errorf("%s must contain one YAML mapping", fragment.name)
+			return fmt.Errorf("%s must contain one YAML mapping", fragment.Name)
 		}
 		mergeProxyMapping(base, overlay)
 	}
@@ -139,6 +185,10 @@ func (p *Project) UseProxyOverrides(ctx context.Context, docker *Docker) error {
 	if err := overrides.validate(ctx, *docker, p); err != nil {
 		return err
 	}
+	return p.useProxySnapshot(docker, overrides)
+}
+
+func (p *Project) useProxySnapshot(docker *Docker, overrides *proxyOverrides) error {
 	var mounts []string
 	revision := sha256.New()
 	if hosts := localHosts(overrides.config); len(hosts) > 0 && overrides.config.Proxy.Provider != "caddy" {
@@ -153,7 +203,8 @@ func (p *Project) UseProxyOverrides(ctx context.Context, docker *Docker) error {
 		revision.Write(file.data)
 	}
 	// Each invocation keeps its own immutable snapshot for the duration of Compose startup.
-	path := fmt.Sprintf("%s/%x", localProxyDir, revision.Sum(nil))
+	digest := fmt.Sprintf("%x", revision.Sum(nil))
+	path := localProxyDir + "/" + digest
 	for _, file := range overrides.files {
 		source := path + "/" + file.name
 		if err := p.write(source, file.data, 0o644); err != nil {
@@ -161,7 +212,8 @@ func (p *Project) UseProxyOverrides(ctx context.Context, docker *Docker) error {
 		}
 		mounts = append(mounts, "./"+source+":"+file.target+":ro")
 	}
-	model := map[string]any{"services": map[string]any{ProxyName: map[string]any{"volumes": mounts}}}
+	model := map[string]any{"services": map[string]any{ProxyName: map[string]any{"volumes": mounts,
+		"labels": map[string]string{"io.ship.stack.proxy-revision": digest}}}}
 	data, err := yamlFile(model)
 	if err != nil {
 		return err
@@ -254,7 +306,11 @@ func (o *proxyOverrides) validate(ctx context.Context, docker Docker, p *Project
 			args = append(args, "--volume", source+":/etc/ship-stack/certs/"+name+":ro")
 		}
 	}
-	args = append(args, o.image)
+	image := o.image
+	if o.validationImage != "" {
+		image = o.validationImage
+	}
+	args = append(args, image)
 	args = append(args, command...)
 	if _, err := docker.capture(ctx, args...); err != nil {
 		if len(o.sources) > 0 {

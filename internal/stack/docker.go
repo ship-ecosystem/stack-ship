@@ -14,16 +14,21 @@ import (
 )
 
 type Docker struct {
-	Dir            string
-	ProxyCompose   string
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	IgnoreEnv      []string
-	Progress       func(string, func(io.Writer) error) error
+	Dir             string
+	BaseComposeFile string
+	ProxyCompose    string
+	Stdin           io.Reader
+	Stdout, Stderr  io.Writer
+	IgnoreEnv       []string
+	Progress        func(string, func(io.Writer) error) error
 }
 
 func (d Docker) composeArgs(args ...string) ([]string, error) {
-	command := []string{"compose", "--project-directory", d.Dir, "--env-file", EnvFile, "-f", ComposeFile}
+	base := d.BaseComposeFile
+	if base == "" {
+		base = ComposeFile
+	}
+	command := []string{"compose", "--project-directory", d.Dir, "--env-file", EnvFile, "-f", base}
 	if d.ProxyCompose != "" {
 		command = append(command, "-f", d.ProxyCompose)
 	}

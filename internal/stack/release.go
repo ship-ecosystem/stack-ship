@@ -186,7 +186,9 @@ func (p *Project) production(tag string) (*production, error) {
 	for _, name := range slices.Sorted(maps.Keys(model["services"].(map[string]any))) {
 		service := model["services"].(map[string]any)[name].(map[string]any)
 		build.services[name] = service
-		if name == ProxyName || name == acmeService {
+		if name == ProxyName && overrides != nil && overrides.trust != nil {
+			mountTrustReleaseFiles(service, overrides)
+		} else if name == ProxyName || name == acmeService {
 			if err := portableProxy(dir, name, service); err != nil {
 				return nil, err
 			}
@@ -196,6 +198,9 @@ func (p *Project) production(tag string) (*production, error) {
 			service["image"] = ref
 			build.images = append(build.images, ref)
 		}
+	}
+	if err := writeTrustReleaseFiles(dir, overrides); err != nil {
+		return nil, err
 	}
 	compose, err := yamlFile(model)
 	if err != nil {
@@ -349,7 +354,14 @@ func (p *Project) Release(ctx context.Context, docker Docker, tag, version strin
 	if err := writeReleaseFile(stage, m.Compose, compose, 0o644); err != nil {
 		return "", err
 	}
-	if err := writeReleaseFile(stage, "README.md", releaseReadme(m), 0o644); err != nil {
+	if err := writeTrustReleaseFiles(stage, build.proxy); err != nil {
+		return "", err
+	}
+	readme := releaseReadme(m)
+	if build.proxy != nil && build.proxy.trust != nil {
+		readme = append(readme, []byte("\n## Trusted proxies\n\nInstall Stack Ship in this directory on the deployment host. Run `./ship trust refresh --environment production` to refresh ranges, or `./ship trust schedule --environment production` for daily refreshes. Deploy any custom task executable separately at the path configured in trusted-proxies.production.json. Run `./ship doctor` to validate its output.\n")...)
+	}
+	if err := writeReleaseFile(stage, "README.md", readme, 0o644); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(m, "", "  ")

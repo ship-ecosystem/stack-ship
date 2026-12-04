@@ -20,7 +20,7 @@ func help(term *ui.Terminal) {
 		title string
 		rows  [][]string
 	}{
-		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Inspect Docker, the shared network, container health, and ports"}, {"tls export-ca", "Export the public development certificate authority"}}},
+		{"Configure", [][]string{{"init", "Set up or update services, the shared network, and proxy routes"}, {"check", "Validate generated files, environment settings, and proxy overrides"}, {"doctor", "Inspect Docker, the shared network, container health, and ports"}, {"tls export-ca", "Export the public development certificate authority"}, {"trust", "Configure client IP headers and refresh trusted proxy ranges"}}},
 		{"Run", [][]string{{"up", "Start the shared stack and wait for services"}, {"down", "Stop the stack and keep its network and data"}, {"ps", "Run Docker Compose ps with the supplied options"}, {"logs", "View logs from the stack or a single service"}}},
 		{"Deliver", [][]string{{"build", "Build the production images locally"}, {"release", "Export a portable release with pinned images and a Ship manifest"}}},
 		{"Global options", [][]string{{"--project-directory DIR", "Select the stack folder"}, {"--version", "Show the installed version"}, {"--help", "Show this guide"}}},
@@ -145,6 +145,9 @@ func printNext(term *ui.Terminal, config stack.Config) {
 	}
 	if automatic {
 		term.Hint("Point each public hostname at its deployment host and make ports 80 and 443 reachable.")
+	}
+	if config.Proxy.Provider != "none" {
+		term.Hint("Behind a CDN or load balancer? Run ./ship trust to configure visitor IP headers.")
 	}
 	term.Hint("./ship release --tag 1.0.0  ·  Package a deployment using .env.production.")
 }

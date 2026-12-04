@@ -17,6 +17,7 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
   - [Development HTTPS and production domains](#development-https-and-production-domains)
   - [Trust the development CA](#trust-the-development-ca)
   - [Customize the proxy](#customize-the-proxy)
+  - [Trusted proxies and visitor IPs](#trusted-proxies-and-visitor-ips)
 - [Stack files and commands](#stack-files-and-commands)
 - [Build and release](#build-and-release)
 - [Troubleshooting](#troubleshooting)
@@ -344,6 +345,60 @@ http:
     route-1:
       middlewares: [security-headers]
 ```
+
+### Trusted proxies and visitor IPs
+
+Use trusted proxies when a CDN or load balancer connects to Stack Ship on a visitor's behalf. Ship checks the immediate connection address before accepting a client IP header. The generated proxy sends the resolved address upstream in `X-Forwarded-For` and `X-Real-IP`. Configure your app to trust its immediate Stack Ship proxy for those headers and keep direct access to app containers private.
+
+Policies are separate for development and production. In a project, the command defaults to development. In a deployed release with managed proxy configuration, it defaults to production. The saved files are `trusted-proxies.development.json` and `trusted-proxies.production.json`. Each environment uses one source and one ordered list of headers for its proxy. Enter only proxy addresses you control or trust to set those headers.
+
+#### Cloudflare
+
+```sh
+./ship trust configure --environment production --source cloudflare
+```
+
+Ship fetches Cloudflare's official IPv4 and IPv6 CIDRs and uses `CF-Connecting-IP` from those peers. If the address is missing or invalid, the proxy uses the connection address. This setting determines which visitor IP to forward. Origin access control is configured separately. [Cloudflare IP list API](https://developers.cloudflare.com/api/resources/ips/methods/list/) · [Cloudflare visitor IP header](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip)
+
+Add `--daily` when configuring to install a daily user cron entry, or add it later with `./ship trust schedule --environment production`. To refresh on demand, run `./ship trust refresh --environment production`.
+
+#### Manual IP addresses and custom tasks
+
+```sh
+./ship trust configure --environment production --source manual \
+  --ip 192.0.2.10 --ip 2001:db8:12::/48 \
+  --header X-Visitor-IP --header X-Forwarded-For
+```
+
+Repeat `--ip` for each IP address or CIDR. Repeat `--header` in priority order. For `X-Forwarded-For`, the proxy resolves the chain from the trusted end. Re-run `trust configure` with the complete new list to validate and apply a manual change. You can also edit `addresses` in the policy file and run `trust refresh`.
+
+For a provider that supplies an address list, configure an executable instead of entering the list. Ship runs it from the project or deployment directory. Use `--task-arg` once per argument. You can use a script or a binary. Its stdout must contain one JSON array of strings, for example:
+
+```json
+["192.0.2.10", "198.51.100.0/24", "2001:db8:12::/48"]
+```
+
+```sh
+./ship trust configure --environment production --source manual \
+  --header X-Visitor-IP --header X-Forwarded-For \
+  --task ./scripts/proxy-addresses --daily
+```
+
+The executable should exit zero only on success and return between 1 and 1,024 entries within 20 seconds. Ship ignores stderr, rejects invalid or empty results and catch-all CIDRs, and keeps the last working configuration if the task fails. The valid task output replaces the entire list. `./ship doctor` runs the configured task and checks its result without applying changes. Use a task you trust and supply its credentials separately from the checked-in policy or release.
+
+#### Scheduling and deployment
+
+`trust schedule` registers an entry in the current user's crontab at 03:17 local time. Use `trust schedule --remove` with the same environment to remove it. The command requires a working `crontab` and the scheduled account needs Docker access. Logs go to `.ship-stack/trust-<environment>.log`. On hosts without cron, use your system scheduler to run the same `trust refresh` command from the project or release directory.
+
+Refresh validates changed proxy settings before applying them. It leaves a running proxy alone when the effective configuration is unchanged. When it applies a change, it recreates only the proxy container and may briefly interrupt traffic. A project-side production refresh prepares the next release. To refresh a running production proxy, install Stack Ship in the deployed release directory, deploy any custom task executable there, then enable the schedule there. Keep the release's `proxy-config/` directory beside its Compose file. Schedule the refresh from the active release directory when you change deployments.
+
+| Proxy | How Ship handles the resolved IP |
+| --- | --- |
+| Caddy | Sets global trusted peers, strict forwarded-chain parsing, and the configured header priority. The resolved IP is also available to Caddy as its client IP. |
+| NGINX | Loads the JavaScript module in the bundled image to validate peers and select among the configured headers. Custom NGINX rules can use the resolved address as `$ship_client_ip`. |
+| Traefik | Sets trusted peers on the entry points and attaches a bundled local middleware to normalize the upstream headers. The middleware ships with the stack and is loaded locally. |
+
+[Caddy trusted proxies](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) · [NGINX JavaScript module](https://nginx.org/en/docs/njs/index.html) · [Traefik entry points](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/)
 
 ## Stack files and commands
 

@@ -52,6 +52,14 @@ func check(ctx context.Context, term *ui.Terminal, project *stack.Project, docke
 func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, docker stack.Docker) error {
 	term.Banner("Ship Stack  /  Doctor", project.Config.Name)
 	rows := [][]string{{"Ship Stack", "OK", version}}
+	trustOK := true
+	for _, environment := range []string{stack.Development, stack.Production} {
+		value, err := stack.TrustDiagnostics(ctx, project.Dir, environment)
+		if value != "" || err != nil {
+			rows = append(rows, diagnostic("Trusted proxies · "+environment, value, err))
+			trustOK = trustOK && err == nil
+		}
+	}
 	compose, composeErr := docker.Version(ctx, "compose", "version", "--short")
 	engine, engineErr := docker.Version(ctx, "version", "--format", "{{.Server.Version}}")
 	rows = append(rows, diagnostic("Docker Compose", compose, composeErr), diagnostic("Docker Engine", engine, engineErr))
@@ -73,6 +81,9 @@ func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, dock
 	}
 	if !running || err != nil || !found {
 		term.Hint("Run ./ship logs SERVICE for details and ./ship up to start or recreate services.")
+		return failure("Doctor")
+	}
+	if !trustOK {
 		return failure("Doctor")
 	}
 	term.Status("Every service is running.")
