@@ -36,7 +36,7 @@ func trustPath(environment string) string {
 	return "trusted-proxies." + environment + ".json"
 }
 
-func loadTrust(dir, environment string) (*TrustPolicy, error) {
+func LoadTrustPolicy(dir, environment string) (*TrustPolicy, error) {
 	var policy TrustPolicy
 	if err := readConfig(dir, trustPath(environment), &policy); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -44,7 +44,7 @@ func loadTrust(dir, environment string) (*TrustPolicy, error) {
 		}
 		return nil, err
 	}
-	if err := policy.normalize(); err != nil {
+	if err := policy.Normalize(); err != nil {
 		return nil, fmt.Errorf("%s: %w", trustPath(environment), err)
 	}
 	return &policy, nil
@@ -52,30 +52,16 @@ func loadTrust(dir, environment string) (*TrustPolicy, error) {
 
 var trustHeader = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
 
-func (p *TrustPolicy) normalize() error {
+func (p *TrustPolicy) Normalize() error {
 	switch p.Source {
 	case "cloudflare":
 		if len(p.Task) > 0 || len(p.Headers) > 0 {
 			return errors.New("Cloudflare uses Ship's built-in fetcher and CF-Connecting-IP header")
 		}
 	case "manual":
-		if len(p.Headers) == 0 || len(p.Headers) > 8 {
-			return errors.New("supply one to eight client-IP header names")
-		}
-		headers := make([]string, 0, len(p.Headers))
-		for _, header := range p.Headers {
-			if !trustHeader.MatchString(header) {
-				return fmt.Errorf("invalid client-IP header %q", header)
-			}
-			header = http.CanonicalHeaderKey(header)
-			switch header {
-			case "Forwarded", "Host", "Authorization", "Cookie", "Connection", "Upgrade", "Content-Length", "Content-Type", "Transfer-Encoding",
-				"X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "X-Forwarded-Prefix":
-				return fmt.Errorf("%s is not an eligible client-IP header", header)
-			}
-			if !slices.Contains(headers, header) {
-				headers = append(headers, header)
-			}
+		headers, err := NormalizeTrustHeaders(p.Headers)
+		if err != nil {
+			return err
 		}
 		p.Headers = headers
 		if len(p.Task) > 0 && strings.TrimSpace(p.Task[0]) == "" {
@@ -96,6 +82,28 @@ func (p *TrustPolicy) normalize() error {
 	}
 	p.Addresses = normalized
 	return nil
+}
+
+func NormalizeTrustHeaders(input []string) ([]string, error) {
+	if len(input) == 0 || len(input) > 8 {
+		return nil, errors.New("supply one to eight client-IP header names")
+	}
+	headers := make([]string, 0, len(input))
+	for _, header := range input {
+		if !trustHeader.MatchString(header) {
+			return nil, fmt.Errorf("invalid client-IP header %q", header)
+		}
+		header = http.CanonicalHeaderKey(header)
+		switch header {
+		case "Forwarded", "Host", "Authorization", "Cookie", "Connection", "Upgrade", "Content-Length", "Content-Type", "Transfer-Encoding",
+			"X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "X-Forwarded-Prefix":
+			return nil, fmt.Errorf("%s is not an eligible client-IP header", header)
+		}
+		if !slices.Contains(headers, header) {
+			headers = append(headers, header)
+		}
+	}
+	return headers, nil
 }
 
 func normalizeTrustAddresses(addresses []string) ([]string, error) {
@@ -149,7 +157,7 @@ func (p *TrustPolicy) effective() (*ProxyTrust, error) {
 }
 
 func (p TrustPolicy) resolve(ctx context.Context, dir string) (TrustPolicy, error) {
-	if err := p.normalize(); err != nil {
+	if err := p.Normalize(); err != nil {
 		return p, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)

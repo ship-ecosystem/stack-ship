@@ -277,8 +277,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if err := setProductionRoutes(config.Routes, productionRoutes); err != nil {
 		return err
 	}
+	trust := map[string]trustSetupChoice{}
 	if !*noInteraction {
-		config, err = wizard(term, dir, config, old != nil)
+		config, err = wizard(term, dir, config, old != nil, trust)
 		if err != nil {
 			return err
 		}
@@ -290,13 +291,25 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	reports, err := project.SaveWithReport(old)
+	reports, err := saveStackSetup(ctx, term, project, old, trust)
 	if err != nil {
 		return err
 	}
 	term.Banner("Ship Stack  /  Setup complete", config.Name)
 	term.Status("Configuration and Docker files saved")
 	printSummary(term, config)
+	if len(trust) > 0 {
+		var rows [][]string
+		for _, environment := range []string{stack.Development, stack.Production} {
+			if choice, ok := trust[environment]; ok && config.ForEnvironment(environment).Proxy.Provider != "none" {
+				rows = append(rows, []string{environment, choice.summary()})
+			}
+		}
+		if len(rows) > 0 {
+			term.Section("Trusted proxies")
+			term.Table([]string{"Environment", "Policy"}, rows)
+		}
+	}
 	printEnvironments(term, reports)
 	printNext(term, config)
 	return nil

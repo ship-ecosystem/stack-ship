@@ -352,6 +352,12 @@ Use trusted proxies when a CDN or load balancer connects to Stack Ship on a visi
 
 Policies are separate for development and production. In a project, the command defaults to development. In a deployed release with managed proxy configuration, it defaults to production. The saved files are `trusted-proxies.development.json` and `trusted-proxies.production.json`. Each environment uses one source and one ordered list of headers for its proxy. Enter only proxy addresses you control or trust to set those headers.
 
+#### Set up trusted proxies in `init`
+
+After configuring the reverse proxy routes, `./ship init` asks whether to configure trusted proxies for each environment that has routes. Choose **Cloudflare** to fetch the published address ranges automatically, or **Other proxy** to enter your client IP headers and either a list of IPs or an executable that supplies them. When `crontab` is available, Cloudflare and custom tasks offer an optional daily refresh.
+
+The review shows the policy for each environment. After you confirm, Ship fetches or validates the addresses before saving the policies and updating any requested cron schedules. Run `./ship up` to apply the development configuration or `./ship release --tag <tag>` to package the production configuration. On reruns, **Keep current choice** retains the saved policy. Choose **No trusted proxies** to clear it and remove its Ship-managed daily refresh. `init --no-interaction` preserves saved policies. The commands below also let you configure and refresh them separately.
+
 #### Cloudflare
 
 ```sh

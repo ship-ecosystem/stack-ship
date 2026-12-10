@@ -57,7 +57,7 @@ func (p *Project) proxyConfiguration(environment string, includeBase bool) (*pro
 	if p.Config.ForEnvironment(environment).Proxy.Provider == "none" {
 		return nil, nil
 	}
-	policy, err := loadTrust(p.Dir, environment)
+	policy, err := LoadTrustPolicy(p.Dir, environment)
 	if err != nil {
 		return nil, err
 	}

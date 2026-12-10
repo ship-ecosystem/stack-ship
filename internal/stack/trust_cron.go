@@ -14,7 +14,7 @@ import (
 
 func ScheduleTrust(ctx context.Context, dir, environment string, remove bool) error {
 	if !remove {
-		policy, err := loadTrust(dir, environment)
+		policy, err := LoadTrustPolicy(dir, environment)
 		if err != nil {
 			return err
 		}

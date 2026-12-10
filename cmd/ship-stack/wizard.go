@@ -13,8 +13,13 @@ import (
 	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
-func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (stack.Config, error) {
+func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, trust map[string]trustSetupChoice) (stack.Config, error) {
 	var steps []func() error
+	optional := map[int]func() bool{}
+	addOptional := func(when func() bool, run func() error) {
+		optional[len(steps)] = when
+		steps = append(steps, run)
+	}
 	if !existing {
 		steps = append(steps, func() error {
 			before := config.Name
@@ -56,101 +61,86 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool) (
 		}
 		return false
 	}
-	siloStep := len(steps) + 1
-	steps = append(steps,
-		func() error { return chooseNamed(term, config.Services) },
-		func() error {
-			if !hasSilo() {
-				return nil
-			}
-			variant, err := term.Select("Which Silo image?", "Applies to all Silo instances in development and production.", []ui.Option{
-				{Key: stack.SiloStandard, Label: "Standard (x86-64-v2 on amd64)", Detail: "Includes a shell"},
-				{Key: stack.SiloDistroless, Label: "Distroless (older x86-64 CPUs)", Detail: "Works on VMs without x86-64-v2. No shell."},
-			}, config.SiloVariant())
-			if err == nil {
-				config.SiloImage = variant
-			}
+	steps = append(steps, func() error { return chooseNamed(term, config.Services) })
+	addOptional(hasSilo, func() error {
+		variant, err := term.Select("Which Silo image?", "Applies to all Silo instances in development and production.", []ui.Option{
+			{Key: stack.SiloStandard, Label: "Standard (x86-64-v2 on amd64)", Detail: "Includes a shell"},
+			{Key: stack.SiloDistroless, Label: "Distroless (older x86-64 CPUs)", Detail: "Works on VMs without x86-64-v2. No shell."},
+		}, config.SiloVariant())
+		if err == nil {
+			config.SiloImage = variant
+		}
+		return err
+	})
+	steps = append(steps, func() error {
+		options := []ui.Option{
+			{Key: "none", Label: "None", Detail: "Shared services only or an existing proxy"},
+			{Key: "caddy", Label: "Caddy", Detail: "Recommended · automatic HTTPS"},
+			{Key: "nginx", Label: "NGINX", Detail: "Generated server blocks"},
+			{Key: "traefik", Label: "Traefik", Detail: "Generated file-based routes"},
+		}
+		provider, err := term.Select("Reverse proxy", "Route domains to apps or services on the shared network.", options, config.Proxy.Provider)
+		if err == nil {
+			config.Proxy.Provider = provider
+		}
+		return err
+	})
+	hasProxy := func() bool { return config.Proxy.Provider != "none" }
+	addOptional(hasProxy, func() error { return proxyListener(term, &config.Proxy, stack.Development) })
+	addOptional(hasProxy, func() error { return proxyRoutes(term, &config) })
+	addOptional(func() bool {
+		return hasProxy() && slices.ContainsFunc(config.Routes, func(route stack.Route) bool { return route.Production != nil })
+	}, func() error {
+		production := config.ForEnvironment(stack.Production)
+		if err := proxyListener(term, &production.Proxy, stack.Production); err != nil {
 			return err
-		},
-		func() error {
-			options := []ui.Option{
-				{Key: "none", Label: "None", Detail: "Shared services only or an existing proxy"},
-				{Key: "caddy", Label: "Caddy", Detail: "Recommended · automatic HTTPS"},
-				{Key: "nginx", Label: "NGINX", Detail: "Generated server blocks"},
-				{Key: "traefik", Label: "Traefik", Detail: "Generated file-based routes"},
+		}
+		config.Proxy.Production = &stack.Listener{Bind: production.Proxy.Bind, HTTPPort: production.Proxy.HTTPPort, HTTPSPort: production.Proxy.HTTPSPort}
+		return nil
+	})
+	for _, environment := range []string{stack.Development, stack.Production} {
+		addOptional(func() bool { return config.ForEnvironment(environment).Proxy.Provider != "none" }, func() error {
+			return chooseTrust(term, dir, environment, trust)
+		})
+	}
+	steps = append(steps, func() error {
+		preview := config
+		if preview.Proxy.Provider == "none" {
+			preview.Routes = []stack.Route{}
+		}
+		project, err := stack.Prepare(dir, preview)
+		if err != nil {
+			_, choice := term.Select("Review configuration", err.Error(), []ui.Option{
+				{Key: "back", Label: "Return to setup"},
+			}, "back")
+			if errors.Is(choice, ui.Cancel) {
+				return choice
 			}
-			provider, err := term.Select("Reverse proxy", "Route domains to apps or services on the shared network.", options, config.Proxy.Provider)
-			if err == nil {
-				config.Proxy.Provider = provider
-			}
+			return ui.Back
+		}
+		if err := term.Review(previewLines(project, trust)); err != nil {
 			return err
-		},
-		func() error {
-			if config.Proxy.Provider == "none" {
-				return nil
-			}
-			return proxyListener(term, &config.Proxy, stack.Development)
-		},
-		func() error {
-			if config.Proxy.Provider == "none" {
-				return nil
-			}
-			return proxyRoutes(term, &config)
-		},
-		func() error {
-			production := config.ForEnvironment(stack.Production)
-			if production.Proxy.Provider == "none" || !slices.ContainsFunc(config.Routes, func(route stack.Route) bool {
-				return route.Production != nil
-			}) {
-				return nil
-			}
-			if err := proxyListener(term, &production.Proxy, stack.Production); err != nil {
-				return err
-			}
-			config.Proxy.Production = &stack.Listener{Bind: production.Proxy.Bind, HTTPPort: production.Proxy.HTTPPort, HTTPSPort: production.Proxy.HTTPSPort}
-			return nil
-		},
-		func() error {
-			preview := config
-			if preview.Proxy.Provider == "none" {
-				preview.Routes = []stack.Route{}
-			}
-			project, err := stack.Prepare(dir, preview)
-			if err != nil {
-				_, choice := term.Select("Review configuration", err.Error(), []ui.Option{
-					{Key: "back", Label: "Return to setup"},
-				}, "back")
-				if errors.Is(choice, ui.Cancel) {
-					return choice
-				}
-				return ui.Back
-			}
-			if err := term.Review(previewLines(project)); err != nil {
-				return err
-			}
-			config = preview
-			return nil
-		},
-	)
+		}
+		config = preview
+		return nil
+	})
+	available := func(index int) bool { return optional[index] == nil || optional[index]() }
 	err := term.Session(func() error {
 		for index := 0; index < len(steps); {
+			if !available(index) {
+				index++
+				continue
+			}
 			term.Step = fmt.Sprintf("Setup  %d / %d", index+1, len(steps))
 			err := steps[index]()
 			switch {
 			case err == nil:
 				index++
 			case errors.Is(err, ui.Back):
-				if index > 0 {
+				for index > 0 {
 					index--
-					if index == siloStep && !hasSilo() {
-						index--
-					}
-					if config.Proxy.Provider == "none" && index >= len(steps)-4 {
-						index = len(steps) - 5
-					} else if index == len(steps)-2 && !slices.ContainsFunc(config.Routes, func(route stack.Route) bool {
-						return route.Production != nil
-					}) {
-						index--
+					if available(index) {
+						break
 					}
 				}
 			default:
@@ -563,7 +553,7 @@ func chooseTLS(term *ui.Terminal, proxy *stack.Proxy, route *stack.Route, enviro
 	}
 }
 
-func previewLines(project *stack.Project) []string {
+func previewLines(project *stack.Project, trust map[string]trustSetupChoice) []string {
 	config := project.Config
 	lines := []string{
 		"Stack", "  Name      " + config.Name, "  Network   " + config.Network,
@@ -593,6 +583,9 @@ func previewLines(project *stack.Project) []string {
 			lines = append(lines, fmt.Sprintf("  Listener  %s · HTTP %d · HTTPS %d", effective.Proxy.Bind, effective.Proxy.HTTPPort, effective.Proxy.HTTPSPort))
 			for _, route := range effective.Routes {
 				lines = append(lines, fmt.Sprintf("  %s  →  %s:%d  ·  TLS %s", stack.RouteURL(effective.Proxy, route), route.Service, route.Port, route.TLS))
+			}
+			if choice, ok := trust[environment]; ok {
+				lines = append(lines, "  Trusted proxies  "+choice.summary())
 			}
 		}
 	}

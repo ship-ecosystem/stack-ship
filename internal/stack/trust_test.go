@@ -42,15 +42,15 @@ func TestTrustedProxyHeaderValidation(t *testing.T) {
 	policy := TrustPolicy{Source: "manual", ProxyTrust: ProxyTrust{
 		Addresses: []string{"192.0.2.10"}, Headers: []string{"x-visitor-ip", "X-Forwarded-For", "X-VISITOR-IP"},
 	}}
-	if err := policy.normalize(); err != nil || !slices.Equal(policy.Headers, []string{"X-Visitor-Ip", "X-Forwarded-For"}) {
+	if err := policy.Normalize(); err != nil || !slices.Equal(policy.Headers, []string{"X-Visitor-Ip", "X-Forwarded-For"}) {
 		t.Fatalf("headers = %v, %v", policy.Headers, err)
 	}
 	policy.Headers = []string{"X-Visitor-IP\ninvalid"}
-	if err := policy.normalize(); err == nil {
+	if err := policy.Normalize(); err == nil {
 		t.Fatal("accepted an invalid header name")
 	}
 	policy.Headers = []string{"Host"}
-	if err := policy.normalize(); err == nil {
+	if err := policy.Normalize(); err == nil {
 		t.Fatal("accepted a routing header as an identity source")
 	}
 }

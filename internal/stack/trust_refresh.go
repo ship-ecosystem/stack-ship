@@ -31,13 +31,46 @@ func (p *Project) LockProxyUpdate(environment string) (func(), error) {
 	return func() { os.Remove(lock) }, nil
 }
 
+// PrepareTrustSetup fetches and renders a wizard selection without writing files or running Compose.
+func (p *Project) PrepareTrustSetup(ctx context.Context, environment string, policy *TrustPolicy) (*TrustPolicy, error) {
+	if policy == nil {
+		return nil, nil
+	}
+	resolved, err := policy.resolve(ctx, p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	proxy, err := p.proxyConfigurationWithPolicy(environment, true, &resolved)
+	if err != nil {
+		return nil, err
+	}
+	if proxy == nil {
+		return nil, errors.New("no Stack Ship proxy is configured")
+	}
+	return &resolved, nil
+}
+
+func (p *Project) StoreTrustSetup(environment string, policy *TrustPolicy) error {
+	if policy != nil {
+		return p.writeJSON(trustPath(environment), policy)
+	}
+	path := filepath.Join(p.Dir, trustPath(environment))
+	if _, err := optionalFile(path); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (p *Project) RefreshTrust(ctx context.Context, docker Docker, environment string, requested *TrustPolicy) (string, error) {
 	unlock, err := p.LockProxyUpdate(environment)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-	old, err := loadTrust(p.Dir, environment)
+	old, err := LoadTrustPolicy(p.Dir, environment)
 	if err != nil && requested == nil {
 		return "", err
 	}
@@ -257,7 +290,7 @@ func (p *Project) writeJSON(name string, value any) error {
 }
 
 func TrustDiagnostics(ctx context.Context, dir, environment string) (string, error) {
-	current, err := loadTrust(dir, environment)
+	current, err := LoadTrustPolicy(dir, environment)
 	if err != nil || current == nil {
 		return "", err
 	}
