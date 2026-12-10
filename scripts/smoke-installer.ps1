@@ -47,6 +47,8 @@ try {
         & $ship init --no-interaction --service redis
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$project/docker-compose.generated.yml") -or
             (Test-Path -LiteralPath 'ship.json')) { throw 'Init did not use the executable directory.' }
+        if (-not (Test-Path -LiteralPath "$project/docker/ship/schema/ship.schema.json") -or
+            (Test-Path -LiteralPath "$project/docker/ship-stack")) { throw 'Init did not use the shared Docker asset directory.' }
         $settings = (Get-FileHash -LiteralPath "$project/.env").Hash
 
         & $installer -Output $project -Version v0.0.2

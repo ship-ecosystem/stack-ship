@@ -259,7 +259,7 @@ Each route endpoint selects how the client connects to the proxy.
 
 Automatic certificate issuance continues after the containers start. In the deployed release directory, follow `docker compose logs --follow ship_acme` for NGINX or `docker compose logs --follow ship-proxy` for Caddy and Traefik. Keep the generated volumes across deployments to retain issued certificates and renewal state.
 
-Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. Ship Stack writes the base proxy configuration under `docker/ship-stack/proxy/`.
+Proxy-independent routes live in `ship-stack.json`, alongside the shared configuration in `ship.json`. Ship Stack writes the base proxy configuration under `docker/ship/proxy/`.
 
 ### Development HTTPS and production domains
 
@@ -337,7 +337,7 @@ For Caddy, put `header X-Content-Type-Options nosniff` in `Caddyfile.override`. 
 
 For a development-only header, put `header X-Stack-Environment development` in `Caddyfile.development.override`, or `add_header X-Stack-Environment development always;` in `nginx.conf.development.override`. To set the production value, put the equivalent directive with `production` in the matching production override. Caddy fragments apply inside each generated site block and NGINX fragments apply inside each generated HTTP or HTTPS server block for proxied traffic. Keep site addresses, listeners, and upstreams in `ship-stack.json`.
 
-For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship-stack/proxy/routes.yml`. Ship Stack numbers routes by development hostname and uses the same ID for the corresponding production route. Put middleware that targets development-only routers in `routes.yml.development.override`.
+For Traefik, add the following to `routes.yml.override` to set the same header on `route-1`. Find your router names in `docker/ship/proxy/routes.yml`. Ship Stack numbers routes by development hostname and uses the same ID for the corresponding production route. Put middleware that targets development-only routers in `routes.yml.development.override`.
 
 ```yaml
 http:
@@ -454,7 +454,7 @@ Refresh validates changed proxy settings before applying them. It leaves a runni
 | `ship.json` | Shared Ship project configuration for the stack's name, services, named instances, and external network |
 | `ship-stack.json` | Proxy, listeners, and routes specific to Ship Stack |
 | `docker-compose.generated.yml` | Generated local Compose definition |
-| `docker/ship-stack/` | Generated Dockerfiles, service bootstrap scripts, proxy configuration, and offline schema copies |
+| `docker/ship/` | Generated Dockerfiles, service bootstrap scripts, proxy configuration, and offline schema copies |
 | `.env` and `.env.production` | Private local and release settings |
 | `.env.example` and `.env.production.example` | Shareable templates with supported settings, grouped connection defaults, and blank credentials |
 | `ship` | Project-local Ship Stack executable, installed before `init` |
@@ -465,6 +465,8 @@ Refresh validates changed proxy settings before applying them. It leaves a runni
 Rerun `./ship init` to update the generated files, or use `./ship init --no-interaction` to refresh them with the saved choices. Init preserves explicit private settings and marks settings as added, updated, kept, or removed in the report. The report masks credentials. Production credentials start with the local values so existing volumes continue to work, and you can set independent values in `.env.production`. To rotate a password for a running service, update it at the provider and change the application settings together.
 
 When upgrading, replace the project executable and run `./ship init --no-interaction`. Ship Stack migrates its old `STACK_` and `CONNECT_` names to a single key per setting, such as `SILO_AWS_BUCKET`. It preserves saved credentials and independent production values. Update references to old names in any custom Compose overrides. Ship Stack also removes its old per-service connection exports and repairs legacy generated Garage RPC secrets while preserving S3 credentials and Docker volumes. Keep private env files, TLS keys, and releases out of Git.
+
+On upgrade, `init` regenerates the Docker assets under `docker/ship/`. Update any custom Compose paths that should use the new generated files. The old `docker/ship-stack/` directory is available for reviewing local changes and references before removing it.
 
 | Command | Purpose |
 | --- | --- |

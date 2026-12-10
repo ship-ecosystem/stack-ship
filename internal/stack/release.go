@@ -552,7 +552,8 @@ func sourceRevision(ctx context.Context, dir string) map[string]any {
 		return source
 	}
 	source["gitCommit"] = strings.TrimSpace(string(out))
-	command = exec.CommandContext(ctx, "git", "status", "--porcelain", "--", ".", ":(exclude)"+ComposeFile, ":(exclude)"+AssetsDir, ":(exclude)dist")
+	command = exec.CommandContext(ctx, "git", "status", "--porcelain", "--", ".",
+		":(exclude)"+ComposeFile, ":(exclude)"+AssetsDir, ":(exclude)"+legacyAssetsDir, ":(exclude)dist")
 	command.Dir = dir
 	if out, err = command.Output(); err == nil {
 		source["dirty"] = strings.TrimSpace(string(out)) != ""

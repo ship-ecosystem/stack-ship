@@ -33,6 +33,8 @@ test "$("$project/ship" --version)" = 'ship-stack v0.0.1'
 test ! -e "$project/ship.json"
 "$project/ship" init --no-interaction --service redis
 test -f "$project/docker-compose.generated.yml"
+test -f "$project/docker/ship/schema/ship.schema.json"
+test ! -e "$project/docker/ship-stack"
 test -f "$project/.env"
 test ! -e ship.json
 sh "$root/install.sh" -o "$project"

@@ -19,7 +19,7 @@ const (
 	StackFile   = "ship-stack.json"
 	ComposeFile = "docker-compose.generated.yml"
 	Override    = "docker-compose.override.yml"
-	AssetsDir   = "docker/ship-stack"
+	AssetsDir   = "docker/ship"
 	ProxyName   = "ship-proxy"
 	Development = "development"
 	Production  = "production"
@@ -27,6 +27,8 @@ const (
 	SiloStandard   = "standard"
 	SiloDistroless = "distroless"
 )
+
+const legacyAssetsDir = "docker/ship-stack"
 
 var (
 	stackName   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
