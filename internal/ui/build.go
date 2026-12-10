@@ -52,7 +52,7 @@ func (t *Terminal) BuildProgress(label string, run func(io.Writer) error) error 
 		frame := frames[index%len(frames)]
 		title := clip(string(frame)+" "+label+"…", width-1)
 		detail := clipBuildActivity("  "+activity, width-1)
-		fmt.Fprint(t.Output, prefix, t.Paint(title, "1;96"), "\n", clearLine, t.Paint(detail, "2"))
+		fmt.Fprint(t.Output, prefix, t.Paint(title, Accent), "\n", clearLine, t.Paint(detail, Muted))
 	}
 	draw(0)
 	index := 1

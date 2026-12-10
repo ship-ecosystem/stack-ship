@@ -107,10 +107,11 @@ for database in postgres reporting; do
 done
 compose exec -T redis redis-cli ping | grep -qx PONG
 compose exec -T garage /garage status >/dev/null
-grep -qx 'CONNECT_POSTGRES_DB_HOST=postgres' "$stack/.env"
-grep -qx 'CONNECT_REPORTING_DB_HOST=reporting' "$stack/.env"
-grep -qx 'CONNECT_SEAWEEDFS_AWS_ENDPOINT=http://seaweedfs:8333' "$stack/.env.production"
-grep -qx 'CONNECT_GARAGE_AWS_ACCESS_KEY_ID=' "$stack/.env.production.example"
+grep -qx 'POSTGRES_DB_HOST=postgres' "$stack/.env"
+grep -qx 'REPORTING_DB_HOST=reporting' "$stack/.env"
+grep -qx 'SEAWEEDFS_AWS_ENDPOINT=http://seaweedfs:8333' "$stack/.env.production"
+grep -qx 'GARAGE_AWS_ACCESS_KEY_ID=' "$stack/.env.production.example"
+if grep -Eq '^(CONNECT_|STACK_)' "$stack/.env" "$stack/.env.example" "$stack/.env.production" "$stack/.env.production.example"; then exit 1; fi
 [ -f "$stack/.env.example" ]
 [ ! -e "$stack/.ship-stack/connections" ]
 if [ -n "${SHIP_SPEC_DIR:-}" ]; then

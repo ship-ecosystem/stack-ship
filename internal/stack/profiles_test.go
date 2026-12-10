@@ -79,7 +79,7 @@ func TestEnvironmentPlansAndProductionOverrides(t *testing.T) {
 			t.Fatal(err)
 		}
 		values, err := parseEnv(data)
-		if err != nil || values["CONNECT_MERCURE_MERCURE_PUBLIC_URL"] != origin+"/.well-known/mercure" {
+		if err != nil || values["MERCURE_MERCURE_PUBLIC_URL"] != origin+"/.well-known/mercure" {
 			t.Errorf("wrong Mercure URL in %s: %v", name, err)
 		}
 	}

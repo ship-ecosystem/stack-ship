@@ -18,8 +18,8 @@ OBJECT_BODY = b"private panel object"
 
 
 def s3_headers(method, path, body=b""):
-    access_key = os.environ["STACK_SILO_AWS_ACCESS_KEY_ID"]
-    secret = os.environ["STACK_SILO_AWS_SECRET_ACCESS_KEY"]
+    access_key = os.environ["SILO_AWS_ACCESS_KEY_ID"]
+    secret = os.environ["SILO_AWS_SECRET_ACCESS_KEY"]
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     day = timestamp[:8]
     hashed_body = hashlib.sha256(body).hexdigest()

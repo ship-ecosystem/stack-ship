@@ -233,7 +233,7 @@ networks:
     name: acme-shared
 ```
 
-Deselect an app's bundled copy of a shared service if the app will use the stack's instance. After `init`, find each service's connection values in the grouped `CONNECT_<SERVICE>_` entries in `.env` or `.env.production`. Copy the settings your app needs and drop the prefix. For example, copy `CONNECT_POSTGRES_DB_HOST` as `DB_HOST`, or use `CONNECT_REPORTING_DB_HOST` for the reporting database. The suffixes follow the [Ship service connection contract](https://github.com/ship-ecosystem/spec/blob/main/docs/service-environment.md). Edit the `STACK_*` settings and rerun init to refresh the generated connection entries.
+Deselect an app's bundled copy of a shared service if the app will use the stack's instance. After `init`, look up its connection values in `.env` or `.env.production` by service name. For example, copy `POSTGRES_DB_HOST` to the app as `DB_HOST`, or use `REPORTING_DB_HOST` for the reporting database. Copy `SILO_AWS_BUCKET` as `AWS_BUCKET`. The app names follow the [Ship service connection contract](https://github.com/ship-ecosystem/spec/blob/main/docs/service-environment.md). Edit service settings outside the generated connection block and rerun `init` to refresh values derived from them.
 
 Apps may also require framework settings such as `DB_CONNECTION`, an S3 storage driver, or their public `APP_URL`. Set `PLAYWRIGHT_BASE_URL` to the URL reachable from the Playwright container if you use the shared browser service. Garage provisions its default bucket. Create the configured bucket once with an S3 client for SeaweedFS, RustFS, and Silo.
 
@@ -464,7 +464,7 @@ Refresh validates changed proxy settings before applying them. It leaves a runni
 
 Rerun `./ship init` to update the generated files, or use `./ship init --no-interaction` to refresh them with the saved choices. Init preserves explicit private settings and marks settings as added, updated, kept, or removed in the report. The report masks credentials. Production credentials start with the local values so existing volumes continue to work, and you can set independent values in `.env.production`. To rotate a password for a running service, update it at the provider and change the application settings together.
 
-When upgrading an existing stack, rerun init to move generated connection settings into the main env files. Ship Stack removes the old exports it generated and preserves user-created files. The same rerun repairs legacy generated Garage RPC secrets while preserving the S3 key pair and Docker volumes. A stack with services in `ship-stack.json` also migrates its shared fields into `ship.json`. Keep private env files, TLS keys, and releases out of Git.
+When upgrading, replace the project executable and run `./ship init --no-interaction`. Ship Stack migrates its old `STACK_` and `CONNECT_` names to a single key per setting, such as `SILO_AWS_BUCKET`. It preserves saved credentials and independent production values. Update references to old names in any custom Compose overrides. Ship Stack also removes its old per-service connection exports and repairs legacy generated Garage RPC secrets while preserving S3 credentials and Docker volumes. Keep private env files, TLS keys, and releases out of Git.
 
 | Command | Purpose |
 | --- | --- |
@@ -505,7 +505,7 @@ The deployment bundle contains Compose configuration and images. Service data li
 | Symptom | What to check |
 | --- | --- |
 | Generated files are out of date | Run `./ship init --no-interaction` and then `./ship check`. Keep local Compose changes in `docker-compose.override.yml`. |
-| An app cannot reach a shared service | Verify both containers are on the same network and use the service name and container port in the corresponding `CONNECT_` entries. |
+| An app cannot reach a shared service | Verify both containers are on the same network and use the service name and container port from the corresponding service entries in the stack's environment file. |
 | A proxy returns a gateway error | Confirm the app's network alias and container port match the route. Check `./ship logs --tail 100 ship-proxy` and the app logs. |
 | A client rejects the development certificate | Check the URL's hostname and port against the development endpoint. Run `./ship up`, re-export the CA, and have the client trust that PEM. |
 | The development HTTPS port is in use | Run `./ship init --no-interaction --https-port 8443` or choose another free port. Include the port in local URLs. |

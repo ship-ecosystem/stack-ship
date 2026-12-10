@@ -32,10 +32,11 @@ type Setting struct {
 	Default string
 	Secret  bool
 	format  string
+	derived bool
 }
 
 var reference = regexp.MustCompile(`\$\{SHIPSEED_([A-Z0-9_]+):([?-])([^}]*)\}`)
-var settingRef = regexp.MustCompile(`\$\{(STACK_[A-Z0-9_]+):[?-][^}]*\}`)
+var settingRef = regexp.MustCompile(`\$\{([A-Z0-9_]+):[?-][^}]*\}`)
 
 func Build(config Config) (*Plan, error) {
 	if len(config.Services) == 0 && len(config.Routes) == 0 && config.Proxy.Caddyfile == "" && config.Proxy.ProductionCaddyfile == "" {
@@ -127,7 +128,7 @@ func yamlFile(model any) ([]byte, error) {
 }
 
 func envPrefix(name string) string {
-	return "STACK_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
 }
 
 func (p *Plan) service(config Config, profile, name, key string, provider catalog.Provider) (map[string]any, error) {
@@ -294,6 +295,7 @@ func (p *Plan) substitute(name, key, value string) string {
 		field, operator, fallback := groups[1], groups[2], groups[3]
 		variable := envPrefix(name) + field
 		setting := Setting{Default: fallback, Secret: operator == "?" || field == "AWS_ACCESS_KEY_ID"}
+		setting.derived = key == "mercure" && (field == "MERCURE_PUBLIC_URL" || field == "MERCURE_JWT_ISSUER")
 		if setting.Secret {
 			setting.Default = ""
 			if field == "AWS_ACCESS_KEY_ID" {

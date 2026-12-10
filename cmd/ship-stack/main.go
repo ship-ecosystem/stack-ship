@@ -301,6 +301,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 		}
 	}
 	if !*noInteraction {
+		if !term.FullScreen() {
+			term.Welcome("Ship Stack setup", "Configure shared Docker services and proxy routes")
+		}
 		config, err = wizard(term, dir, config, old != nil, trust, application)
 		if err != nil {
 			return err

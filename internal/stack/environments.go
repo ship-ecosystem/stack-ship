@@ -35,6 +35,18 @@ type envUpdate struct {
 func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 	names := []string{EnvFile, EnvFile + ".example", ProductionEnv, ProductionEnv + ".example"}
 	files := map[string]envUpdate{}
+	var previousPlan *Plan
+	if previous != nil {
+		previousPlan, _ = Build(*previous)
+	}
+	legacy := legacyEnvironmentNames(p.Plan, previousPlan)
+	oldSettings := map[string]Setting{}
+	if previousPlan != nil {
+		for key, setting := range previousPlan.Settings {
+			oldSettings[key] = setting
+			oldSettings["STACK_"+key] = setting
+		}
+	}
 	for _, name := range names {
 		data, err := optionalFile(filepath.Join(p.Dir, name))
 		if err != nil {
@@ -46,32 +58,46 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 		}
 		if strings.HasSuffix(name, ".example") {
 			values = visibleExample(data)
+			data = stripExample(data, oldSettings)
+		}
+		data = stripBlock(data, connectionStart, connectionEnd)
+		data, err = migrateEnvironmentNames(data, legacy)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		files[name] = envUpdate{file: name, data: data, before: values}
 	}
 	dev, prod := files[EnvFile], files[ProductionEnv]
-	dev.data = stripBlock(dev.data, connectionStart, connectionEnd)
-	prod.data = stripBlock(prod.data, connectionStart, connectionEnd)
+	devValues, err := parseEnv(dev.data)
+	if err != nil {
+		return nil, err
+	}
+	prodValues, err := parseEnv(prod.data)
+	if err != nil {
+		return nil, err
+	}
 	if len(dev.data) == 0 {
 		dev.data = []byte("# Shared services for this Docker stack.\n")
 	}
 	if len(prod.data) == 0 {
 		prod.data = []byte("# Settings bundled by ship-stack release.\n")
 	}
+	editable := p.Plan.editableConnectionSettings()
 	for _, key := range sortedKeys(p.Plan.Settings) {
 		setting := p.Plan.Settings[key]
-		value, oldProduction := dev.before[key], prod.before[key]
+		value, inDev := devValues[key]
+		oldProduction, inProduction := prodValues[key]
 		if setting.Secret {
 			if value == "" || setting.invalidLegacy(value) {
 				fresh, err := setting.generate()
 				if err != nil {
 					return nil, err
 				}
-				dev.data = putSetting(dev.data, key, value, fresh)
+				dev.data = putSetting(dev.data, key, fresh)
 				value = fresh
 			}
 			if oldProduction == "" || setting.invalidLegacy(oldProduction) {
-				prod.data = putSetting(prod.data, key, oldProduction, value)
+				prod.data = putSetting(prod.data, key, value)
 				oldProduction = value
 			}
 			if err := setting.validate(key, value); err != nil {
@@ -80,8 +106,21 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 			if err := setting.validate(key, oldProduction); err != nil {
 				return nil, fmt.Errorf("%s: %w", ProductionEnv, err)
 			}
-		} else if _, has := prod.before[key]; !has && value != "" && setting.Default == p.productionPlan.Settings[key].Default {
-			prod.data = putSetting(prod.data, key, "", value)
+			continue
+		}
+
+		productionDefault := p.productionPlan.Settings[key].Default
+		if editable[key] && !inDev {
+			value = setting.Default
+			dev.data = putSetting(dev.data, key, value)
+		}
+		if !inProduction {
+			switch {
+			case setting.Default == productionDefault && (editable[key] || value != ""):
+				prod.data = putSetting(prod.data, key, value)
+			case editable[key]:
+				prod.data = putSetting(prod.data, key, productionDefault)
+			}
 		}
 	}
 	for _, file := range []envUpdate{dev, prod} {
@@ -99,16 +138,8 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 		}
 		files[file.file] = file
 	}
-	var oldSettings map[string]Setting
-	if previous != nil {
-		if previousPlan, err := Build(*previous); err == nil {
-			oldSettings = previousPlan.Settings
-		}
-	}
 	for _, name := range []string{EnvFile + ".example", ProductionEnv + ".example"} {
 		file := files[name]
-		file.data = stripExample(file.data, oldSettings)
-		file.data = stripBlock(file.data, connectionStart, connectionEnd)
 		custom, err := parseEnv(file.data)
 		if err != nil {
 			return nil, err
@@ -126,6 +157,10 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 			}
 			if setting.Secret {
 				file.data = appendLine(file.data, key+"=")
+			} else if editable[key] {
+				file.data = append(file.data, Dotenv(map[string]string{key: setting.Default})...)
+			} else if setting.derived {
+				continue
 			} else {
 				file.data = appendLine(file.data, "# "+key+"="+setting.Default)
 			}
@@ -145,14 +180,33 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 	return updates, nil
 }
 
-func putSetting(data []byte, key, previous, value string) []byte {
+var environmentNote = regexp.MustCompile(`[ \t]+#[^\r\n]*\r?\n?$`)
+
+func putSetting(data []byte, key, value string) []byte {
 	line := strings.TrimSuffix(string(Dotenv(map[string]string{key: value})), "\n")
-	if previous != "" {
-		// Old Ship-generated values were written as unquoted assignments.
-		oldLine := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key+"="+previous) + `\r?$`)
-		if oldLine.Match(data) {
-			return oldLine.ReplaceAllLiteral(data, []byte(line))
+	if !bytes.Contains(data, []byte(key)) {
+		return appendLine(data, line)
+	}
+	var output bytes.Buffer
+	replaced := false
+	for rest := data; len(rest) > 0; {
+		statement, match := environmentStatement(rest)
+		rest = rest[len(statement):]
+		if match == nil || string(statement[match[2]:match[3]]) != key {
+			output.Write(statement)
+			continue
 		}
+		if !replaced {
+			output.Write(statement[:match[2]])
+			output.WriteString(line)
+			note := environmentNote.Find(statement[match[1]:])
+			output.Write(bytes.TrimRight(note, "\r\n"))
+			output.WriteByte('\n')
+			replaced = true
+		}
+	}
+	if replaced {
+		return output.Bytes()
 	}
 	return appendLine(data, line)
 }
@@ -169,21 +223,15 @@ func (p *Project) addConnections(plan *Plan, data []byte, values map[string]stri
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Config.Services) == 0 {
-		return data, nil
-	}
-	data = appendLine(data, connectionStart)
-	data = appendLine(data, "# Use the settings for one service in the consuming app, without its CONNECT_<SERVICE>_ prefix.")
+	var derived []byte
 	for _, name := range ServiceNames(p.Config) {
 		connection, err := plan.ConnectionEnv(name, values)
 		if err != nil {
 			return nil, err
 		}
-		data = appendLine(data, "# "+name)
-		prefix := "CONNECT_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
 		output := map[string]string{}
 		for key, value := range connection {
-			setting := prefix + key
+			setting := envPrefix(name) + key
 			if _, exists := existing[setting]; exists {
 				continue
 			}
@@ -198,9 +246,30 @@ func (p *Project) addConnections(plan *Plan, data []byte, values map[string]stri
 			}
 			output[setting] = value
 		}
-		data = append(data, Dotenv(output)...)
+		if len(output) > 0 {
+			derived = appendLine(derived, "# "+name)
+			derived = append(derived, Dotenv(output)...)
+		}
 	}
-	return appendLine(data, connectionEnd), nil
+	if len(derived) == 0 {
+		return data, nil
+	}
+	data = appendLine(data, connectionStart)
+	data = appendLine(data, "# Generated connection values. Copy them to the app using its connection variable names.")
+	return appendLine(append(data, derived...), connectionEnd), nil
+}
+
+func (p *Plan) editableConnectionSettings() map[string]bool {
+	editable := map[string]bool{}
+	for service, fields := range p.Connections {
+		for field := range fields {
+			key := envPrefix(service) + field
+			if setting, exists := p.Settings[key]; exists && !setting.derived {
+				editable[key] = true
+			}
+		}
+	}
+	return editable
 }
 
 func cleanLegacyConnections(dir string) error {
@@ -275,14 +344,20 @@ func stripExample(data []byte, old map[string]Setting) []byte {
 	return keep
 }
 
-var exampleDefault = regexp.MustCompile(`(?m)^# (STACK_[A-Z0-9_]+)=(.*)$`)
+var exampleDefault = regexp.MustCompile(`(?m)^# ([A-Z0-9_]+)=(.*)$`)
 
 func visibleExample(data []byte) map[string]string {
 	values, _ := parseEnv(data)
 	if values == nil {
 		values = map[string]string{}
 	}
-	for _, match := range exampleDefault.FindAllStringSubmatch(string(data), -1) {
+	start, end, found := strings.Cut(string(data), exampleStart+"\n")
+	if found {
+		end, _, _ = strings.Cut(end, exampleEnd)
+	} else if strings.HasPrefix(start, "# Ship Stack settings. Keep credentials in .env.\n") {
+		end = start
+	}
+	for _, match := range exampleDefault.FindAllStringSubmatch(end, -1) {
 		if _, exists := values[match[1]]; !exists {
 			values[match[1]] = match[2]
 		}

@@ -50,9 +50,9 @@ func TestEveryProviderGeneratesStandaloneCompose(t *testing.T) {
 			}
 		}
 	}
-	db := values["STACK_POSTGRES_DB_PASSWORD"]
-	admin := values["STACK_POSTGRES_DB_ROOT_PASSWORD"]
-	other := values["STACK_REPORTING_DB_PASSWORD"]
+	db := values["POSTGRES_DB_PASSWORD"]
+	admin := values["POSTGRES_DB_ROOT_PASSWORD"]
+	other := values["REPORTING_DB_PASSWORD"]
 	if db == "" || admin == "" || other == "" || db == admin || db == other {
 		t.Fatal("expected independent database and admin credentials per instance")
 	}
@@ -312,7 +312,7 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 		t.Fatalf("migration changed runtime identities: %v", err)
 	}
 	settings, err := os.ReadFile(filepath.Join(dir, ProductionEnv))
-	if err != nil || !bytes.Contains(settings, []byte("STACK_POSTGRES_DB_PASSWORD=local-override\n")) {
+	if err != nil || !bytes.Contains(settings, []byte("POSTGRES_DB_PASSWORD=local-override\n")) {
 		t.Fatal("production settings did not seed the current credential", err)
 	}
 	settings = bytes.Replace(settings, []byte("local-override"), []byte("production-override"), 1)
@@ -340,12 +340,11 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	wanted := map[string]string{
-		".env:APP_CUSTOM": "Kept",
-		".env.production:STACK_POSTGRES_DB_PASSWORD":        "Kept",
-		".env.example:STACK_REPORTING_DB_PASSWORD":          "Removed",
-		".env.production:CONNECT_POSTGRES_DB_PASSWORD":      "Updated",
-		".env:CONNECT_REPORTING_DB_HOST":                    "Removed",
-		".env.production.example:CONNECT_REPORTING_DB_HOST": "Removed",
+		".env:APP_CUSTOM":                           "Kept",
+		".env.production:POSTGRES_DB_PASSWORD":      "Kept",
+		".env.example:REPORTING_DB_PASSWORD":        "Removed",
+		".env:REPORTING_DB_HOST":                    "Removed",
+		".env.production.example:REPORTING_DB_HOST": "Removed",
 	}
 	for _, file := range reports {
 		for _, change := range file.Changes {
@@ -365,7 +364,7 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 		t.Fatal("a per-service environment folder exists", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, EnvFile))
-	if err != nil || !bytes.HasPrefix(data, env) {
+	if err != nil || !bytes.HasPrefix(data, []byte("# preserved\nPOSTGRES_DB_PASSWORD=local-override\nAPP_CUSTOM=previous\n")) {
 		t.Fatal("existing user settings were changed", err)
 	}
 }
@@ -406,7 +405,7 @@ func TestProductionProxyBuildEmbedsConfigsWithoutCredentials(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Contains(build.settings.Required, "STACK_REDIS_REDIS_PASSWORD") {
+	if !slices.Contains(build.settings.Required, "REDIS_REDIS_PASSWORD") {
 		t.Fatal("required runtime setting omitted from release plan")
 	}
 }
@@ -435,7 +434,7 @@ func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"STACK_OBJECTS_GARAGE_RPC_SECRET", "STACK_OBJECTS_AWS_ACCESS_KEY_ID", "STACK_OBJECTS_AWS_SECRET_ACCESS_KEY"} {
+	for _, key := range []string{"OBJECTS_GARAGE_RPC_SECRET", "OBJECTS_AWS_ACCESS_KEY_ID", "OBJECTS_AWS_SECRET_ACCESS_KEY"} {
 		setting := project.Plan.Settings[key]
 		if err := setting.validate(key, values[key]); err != nil {
 			t.Fatal(err)
@@ -444,8 +443,8 @@ func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
 			t.Errorf("%s retained an invalid generated value", key)
 		}
 	}
-	if values["STACK_OBJECTS_AWS_ACCESS_KEY_ID"] != "AK"+strings.Repeat("1", 18) ||
-		values["STACK_OBJECTS_AWS_SECRET_ACCESS_KEY"] != "Sh9_"+strings.Repeat("2", 48) {
+	if values["OBJECTS_AWS_ACCESS_KEY_ID"] != "AK"+strings.Repeat("1", 18) ||
+		values["OBJECTS_AWS_SECRET_ACCESS_KEY"] != "Sh9_"+strings.Repeat("2", 48) {
 		t.Fatal("upgrading Garage changed an existing S3 key pair")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ProductionEnv))
@@ -453,10 +452,11 @@ func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	prod, err := parseEnv(data)
-	if err != nil || prod["STACK_OBJECTS_GARAGE_RPC_SECRET"] != prodOverride {
+	if err != nil || prod["OBJECTS_GARAGE_RPC_SECRET"] != prodOverride {
 		t.Fatalf("valid production override was changed: %v", err)
 	}
-	if got := values["CONNECT_OBJECTS_AWS_ACCESS_KEY_ID"]; got != values["STACK_OBJECTS_AWS_ACCESS_KEY_ID"] {
+	connection, err := project.Plan.ConnectionEnv("objects", values)
+	if err != nil || connection["AWS_ACCESS_KEY_ID"] != values["OBJECTS_AWS_ACCESS_KEY_ID"] {
 		t.Error("connection setting does not match the migrated credential")
 	}
 }

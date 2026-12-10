@@ -150,7 +150,16 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 				index++
 				continue
 			}
-			term.Step = fmt.Sprintf("Setup  %d / %d", index+1, len(steps))
+			position, total := 0, 0
+			for i := range steps {
+				if available(i) {
+					total++
+					if i <= index {
+						position++
+					}
+				}
+			}
+			term.Progress(position, total)
 			err := steps[index]()
 			switch {
 			case err == nil:

@@ -13,7 +13,7 @@ import (
 )
 
 func help(term *ui.Terminal) {
-	term.Banner("Ship Stack", "Shared Docker infrastructure for Ship apps")
+	term.Welcome("Ship Stack", "Shared Docker infrastructure for Ship apps")
 	term.Section("Usage")
 	term.Hint("./ship [--project-directory DIR] COMMAND [OPTIONS]")
 	for _, group := range []struct {
@@ -98,27 +98,27 @@ func printEnvironments(term *ui.Terminal, reports []stack.EnvReport) {
 		for _, change := range report.Changes {
 			rows = append(rows, []string{change.Key, shownSetting(change.Key, change.Value), change.Status})
 		}
-		term.StyledTable([]string{"Setting", "Value", "Status"}, rows, func(column int, value string) string {
+		term.StyledTable([]string{"Setting", "Value", "Status"}, rows, func(column int, value string) ui.Tone {
 			if column == 2 {
 				return stateColor(value)
 			}
-			return ""
+			return ui.Normal
 		})
 	}
 }
 
-func stateColor(value string) string {
+func stateColor(value string) ui.Tone {
 	switch strings.ToLower(value) {
 	case "added", "ok", "running", "healthy":
-		return "32"
+		return ui.Success
 	case "updated", "warning", "starting", "restarting":
-		return "33"
+		return ui.Warning
 	case "removed", "error", "exited", "dead", "unhealthy", "missing":
-		return "31"
+		return ui.Danger
 	case "kept", "skipped", "—":
-		return "90"
+		return ui.Muted
 	default:
-		return ""
+		return ui.Normal
 	}
 }
 
@@ -127,7 +127,7 @@ func printNext(term *ui.Terminal, config stack.Config) {
 	term.Hint("./ship up  ·  Start services and create or adopt " + config.Network)
 	if len(config.Services) > 0 {
 		term.Hint("Set externalNetwork to " + config.Network + " in each app's ship.json.")
-		term.Hint("Find each app's connection values under CONNECT_<SERVICE>_ in .env or .env.production.")
+		term.Hint("Find app connection values by service name in .env or .env.production.")
 	}
 	var manual, automatic, local, managedTrust bool
 	for _, environment := range []string{stack.Development, stack.Production} {

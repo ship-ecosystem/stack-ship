@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"charm.land/lipgloss/v2"
 	"golang.org/x/term"
 )
 
@@ -25,7 +25,7 @@ type Terminal struct {
 	reader        *bufio.Reader
 	raw, color    bool
 	plain         bool
-	Step          string
+	step, total   int
 }
 
 type Option struct {
@@ -45,8 +45,12 @@ func (t *Terminal) Interactive() bool {
 	return term.IsTerminal(int(t.Input.Fd()))
 }
 
+func (t *Terminal) FullScreen() bool {
+	return !t.plain && t.Interactive() && term.IsTerminal(int(t.Output.Fd())) && os.Getenv("TERM") != "dumb"
+}
+
 func (t *Terminal) Session(run func() error) error {
-	if t.plain || !t.Interactive() || !term.IsTerminal(int(t.Output.Fd())) || os.Getenv("TERM") == "dumb" {
+	if !t.FullScreen() {
 		return run()
 	}
 	fd := int(t.Input.Fd())
@@ -64,56 +68,45 @@ func (t *Terminal) Session(run func() error) error {
 	return run()
 }
 
-func (t *Terminal) Paint(text, code string) string {
-	if !t.color {
-		return text
-	}
-	return "\x1b[" + code + "m" + text + "\x1b[0m"
-}
-
 func (t *Terminal) Banner(title, detail string) {
-	fmt.Fprintln(t.Output, t.Paint("◆", "1;96")+" "+t.Paint(title, "1;96"))
+	fmt.Fprintln(t.Output, t.Paint("▰", Accent)+" "+t.Paint(title, Accent))
 	if detail != "" {
 		t.Hint(detail)
 	}
 }
 
 func (t *Terminal) Hint(text string) {
-	fmt.Fprintln(t.Output, "  "+t.Paint(text, "90"))
+	fmt.Fprintln(t.Output, "  "+t.Paint(text, Muted))
 }
 
 func (t *Terminal) Subheading(text string) {
-	fmt.Fprintln(t.Output, "\n  "+t.Paint(text, "1;36"))
+	fmt.Fprintln(t.Output, "\n  "+t.Paint(text, Accent))
 }
 
 func (t *Terminal) Section(text string) {
-	fmt.Fprintln(t.Output, "\n"+t.Paint(text, "1;35"))
+	fmt.Fprintln(t.Output, "\n"+t.Paint(text, Heading))
 }
 
 func (t *Terminal) Status(text string) {
-	fmt.Fprintln(t.Output, t.Paint("✓", "32")+" "+text)
+	fmt.Fprintln(t.Output, t.Paint("✓", Success)+" "+text)
 }
 
 func (t *Terminal) Error(text string) {
-	fmt.Fprintln(t.Output, t.Paint("×", "31")+" "+text)
+	fmt.Fprintln(t.Output, t.Paint("×", Danger)+" "+text)
 }
-
-var ansi = regexp.MustCompile("\\x1b\\[[0-9;]*m")
-
-func visibleLength(s string) int { return len([]rune(ansi.ReplaceAllString(s, ""))) }
 
 func (t *Terminal) Table(headers []string, rows [][]string) {
 	t.StyledTable(headers, rows, nil)
 }
 
-func (t *Terminal) StyledTable(headers []string, rows [][]string, style func(int, string) string) {
+func (t *Terminal) StyledTable(headers []string, rows [][]string, style func(int, string) Tone) {
 	widths := make([]int, len(headers))
 	for i, header := range headers {
-		widths[i] = visibleLength(header)
+		widths[i] = max(1, lipgloss.Width(header))
 	}
 	for _, row := range rows {
 		for i, value := range row {
-			widths[i] = max(widths[i], visibleLength(value))
+			widths[i] = max(widths[i], lipgloss.Width(value))
 		}
 	}
 	if width, _, err := term.GetSize(int(t.Output.Fd())); err == nil && width > 0 {
@@ -130,19 +123,11 @@ func (t *Terminal) StyledTable(headers []string, rows [][]string, style func(int
 			widths[largest]--
 		}
 	}
-	render := func(row []string, code string) {
+	render := func(row []string, tone Tone) {
 		lines := make([][]string, len(row))
 		height := 0
 		for i, value := range row {
-			runes := []rune(value)
-			if len(runes) == 0 {
-				lines[i] = []string{""}
-			}
-			for len(runes) > 0 {
-				size := min(widths[i], len(runes))
-				lines[i] = append(lines[i], string(runes[:size]))
-				runes = runes[size:]
-			}
+			lines[i] = strings.Split(lipgloss.NewStyle().Width(widths[i]).Render(value), "\n")
 			height = max(height, len(lines[i]))
 		}
 		for n := 0; n < height; n++ {
@@ -150,30 +135,27 @@ func (t *Terminal) StyledTable(headers []string, rows [][]string, style func(int
 			for i, column := range lines {
 				text := ""
 				if n < len(column) {
-					text = column[n]
+					text = strings.TrimRight(column[n], " ")
 				}
-				color := code
-				if color == "" && style != nil {
+				color := tone
+				if color == Normal && style != nil {
 					color = style(i, row[i])
 				}
-				if color == "" && i == 0 {
-					color = "36"
+				if color == Normal && i == 0 {
+					color = Key
 				}
-				if color != "" && text != "" {
-					text = t.Paint(text, color)
-				}
-				fmt.Fprint(t.Output, text)
+				fmt.Fprint(t.Output, t.Paint(text, color))
 				if i < len(lines)-1 {
-					fmt.Fprint(t.Output, strings.Repeat(" ", widths[i]-visibleLength(text)+2))
+					fmt.Fprint(t.Output, strings.Repeat(" ", max(0, widths[i]-lipgloss.Width(text))+2))
 				}
 			}
 			fmt.Fprintln(t.Output)
 		}
 	}
-	render(headers, "1;35")
-	fmt.Fprintln(t.Output, "  "+t.Paint(strings.Repeat("─", sum(widths)+2*(len(widths)-1)), "90"))
+	render(headers, Heading)
+	fmt.Fprintln(t.Output, "  "+t.Paint(strings.Repeat("─", sum(widths)+2*(len(widths)-1)), Muted))
 	for _, row := range rows {
-		render(row, "")
+		render(row, Normal)
 	}
 }
 
@@ -186,48 +168,37 @@ func sum(numbers []int) int {
 }
 
 func (t *Terminal) View(title, detail string, lines []string, footer string) {
-	width, height, _ := term.GetSize(int(t.Output.Fd()))
-	if width <= 0 {
-		width = 80
-	}
-	if height <= 0 {
-		height = 24
-	}
+	width, height := t.size()
 	padding := "  "
-	rule := t.Paint(strings.Repeat("─", max(width-4, 1)), "90")
-	badge := t.Paint(" Ship Stack ", "1;30;106")
-	fmt.Fprint(t.Output, "\x1b[H\x1b[2J", padding, badge)
-	if t.Step != "" && width > 30 {
-		fmt.Fprint(t.Output, "  ", t.Paint(t.Step, "90"))
-	}
-	fmt.Fprint(t.Output, "\r\n", padding, rule, "\r\n\r\n", padding, t.Paint(clip(title, width-4), "1;96"), "\r\n",
-		padding, t.Paint(clip(detail, width-4), "37"), "\r\n\r\n")
-	for _, line := range lines {
-		fmt.Fprint(t.Output, padding, line, "\r\n")
+	rule := t.Paint(strings.Repeat("─", max(width-4, 1)), Muted)
+	fmt.Fprint(t.Output, "\x1b[H\x1b[2J", padding, t.wizardHeader(width-4))
+	fmt.Fprint(t.Output, "\r\n", padding, rule, "\r\n\r\n", padding, t.Paint(clip(title, width-4), Heading), "\r\n",
+		padding, t.Paint(clip(detail, width-4), Muted), "\r\n\r\n")
+	for _, line := range lines[:min(len(lines), max(height-8, 1))] {
+		fmt.Fprint(t.Output, padding, clip(line, width-4), "\r\n")
 	}
 	if height > 8 {
 		fmt.Fprintf(t.Output, "\x1b[%d;1H%s%s", height-1, padding, rule)
 	}
-	fmt.Fprintf(t.Output, "\x1b[%d;1H%s%s", height, padding, t.Paint(clip(footer, width-4), "90"))
-}
-
-func clip(text string, width int) string {
-	width = max(1, width)
-	runes := []rune(text)
-	if len(runes) <= width {
-		return text
+	if lipgloss.Width(footer) > width-4 {
+		footer = "Enter  ·  Ctrl+U Back  ·  Ctrl+C Cancel"
 	}
-	return string(runes[:width-1]) + "…"
+	fmt.Fprintf(t.Output, "\x1b[%d;1H%s%s", height, padding, t.Paint(clip(footer, width-4), Muted))
 }
 
-func (t *Terminal) Page() (width, count int) {
-	width, height, _ := term.GetSize(int(t.Output.Fd()))
+func (t *Terminal) size() (width, height int) {
+	width, height, _ = term.GetSize(int(t.Output.Fd()))
 	if width <= 0 {
 		width = 80
 	}
 	if height <= 0 {
 		height = 24
 	}
+	return width, height
+}
+
+func (t *Terminal) Page() (width, count int) {
+	width, height := t.size()
 	return width, max(height-8, 1)
 }
 
@@ -315,8 +286,8 @@ func (t *Terminal) Text(title, detail, value string, valid func(string) error) (
 		width, _ := t.Page()
 		start := max(cursor-max(width-7, 1), 0)
 		end := min(len(text), start+max(width-6, 1))
-		line := t.Paint("› ", "32") + string(text[start:cursor]) + t.Paint("▏", "96") + string(text[cursor:end])
-		t.View(title, detail, []string{line, t.Paint(clip(problem, width-5), "33")},
+		line := t.Paint("› ", Accent) + string(text[start:cursor]) + t.Paint("▏", Accent) + string(text[cursor:end])
+		t.View(title, detail, []string{line, t.Paint(clip(problem, width-5), Warning)},
 			"Enter Confirm  ·  ←/→ Edit  ·  Ctrl+U Back  ·  Ctrl+C Cancel")
 		switch key := t.key(); key {
 		case enter:
@@ -425,14 +396,18 @@ func (t *Terminal) choose(title, detail string, options []Option, selected map[s
 				}
 				label = mark + " " + label
 			}
+			label = clip(label, width-8)
+			description := ""
 			if option.Detail != "" && width > 45 {
-				label += "  ·  " + option.Detail
+				remaining := width - 11 - lipgloss.Width(label)
+				if remaining > 3 {
+					description = "  " + t.Paint(clip(option.Detail, remaining), Muted)
+				}
 			}
-			label = clip(label, width-6)
 			if i == position {
-				lines = append(lines, t.Paint("› ", "32")+t.Paint(label, "1;96"))
+				lines = append(lines, t.Paint("› ", Accent)+t.Paint(" "+label+" ", Selected)+description)
 			} else {
-				lines = append(lines, "  "+label)
+				lines = append(lines, "   "+label+" "+description)
 			}
 		}
 		t.View(title, detail, lines, hint+"  ·  Ctrl+U Back  ·  Ctrl+C Cancel")
@@ -543,7 +518,7 @@ func (t *Terminal) Review(lines []string) error {
 			if strings.HasPrefix(line, "  ") || line == "" {
 				page = append(page, trimmed)
 			} else {
-				page = append(page, t.Paint(trimmed, "1;36"))
+				page = append(page, t.Paint(trimmed, Accent))
 			}
 		}
 		t.View("Review configuration", fmt.Sprintf("%d–%d of %d lines", offset+1, end, len(lines)), page,

@@ -103,11 +103,11 @@ func diagnostic(name, value string, err error) []string {
 
 func printChecks(term *ui.Terminal, rows [][]string) {
 	term.Section("Diagnostics")
-	term.StyledTable([]string{"Check", "Result", "Details"}, rows, func(column int, value string) string {
+	term.StyledTable([]string{"Check", "Result", "Details"}, rows, func(column int, value string) ui.Tone {
 		if column == 1 {
 			return stateColor(value)
 		}
-		return ""
+		return ui.Normal
 	})
 }
 
@@ -195,11 +195,11 @@ func showContainers(ctx context.Context, term *ui.Terminal, docker stack.Docker)
 		term.Hint("No services found. Run ./ship up.")
 		return false, nil
 	}
-	term.StyledTable([]string{"Service", "State", "Health", "Ports", "Image"}, rows, func(column int, value string) string {
+	term.StyledTable([]string{"Service", "State", "Health", "Ports", "Image"}, rows, func(column int, value string) ui.Tone {
 		if column == 1 || column == 2 {
 			return stateColor(value)
 		}
-		return ""
+		return ui.Normal
 	})
 	return all, nil
 }
