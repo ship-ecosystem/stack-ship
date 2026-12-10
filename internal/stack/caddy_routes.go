@@ -26,6 +26,10 @@ func writeCaddyRoutes(out *strings.Builder, route Route, trust *ProxyTrust) {
 			fmt.Fprintf(out, " %s %s/*", path, path)
 		}
 		out.WriteByte('\n')
+		for i := range s3RequiredHeaders {
+			fmt.Fprintf(out, "\t@ship_s3_missing_%d not header_regexp X-Ship-S3-%d .+\n", i, i)
+		}
+		out.WriteString("\t@ship_s3_token header_regexp X-Ship-S3-Token .+\n")
 	}
 	// Caddy's usual directive sorting must not reorder these prefix rules.
 	out.WriteString("\troute {\n")
@@ -60,39 +64,43 @@ func writeCaddyUpstream(out *strings.Builder, indent string, upstream Route, tru
 		writeCaddyClientIP(out, indent+"\t", trust)
 		if s3 {
 			fmt.Fprintf(out, "%s\theader_up Host {upstream_hostport}\n%s\theader_up -Cookie\n", indent, indent)
-			for i, header := range s3RequestHeaders {
-				fmt.Fprintf(out, "%s\theader_up %s {vars.ship_s3_%d}\n", indent, header, i)
-			}
 		}
 		fmt.Fprintf(out, "%s}", indent)
 	}
 	out.WriteByte('\n')
 }
 
-var s3RequestHeaders = []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256", "X-Amz-Security-Token"}
+var s3RequiredHeaders = []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256"}
+
+const s3TokenHeader = "X-Amz-Security-Token"
 
 func writeCaddyAuthorization(out *strings.Builder, indent string, auth Authorization, trust *ProxyTrust) {
 	if auth.ForwardS3Headers {
-		for i := range s3RequestHeaders {
+		for i := range s3RequiredHeaders {
 			fmt.Fprintf(out, "%srequest_header -X-Ship-S3-%d\n", indent, i)
 		}
+		fmt.Fprintf(out, "%srequest_header -X-Ship-S3-Token\n", indent)
 	}
 	fmt.Fprintf(out, "%sforward_auth http://%s:%d {\n%s\turi %s\n", indent, auth.Service, auth.Port, indent, auth.URI)
 	fmt.Fprintf(out, "%s\ttransport http {\n%s\t\tdial_timeout %ds\n%s\t\tresponse_header_timeout %ds\n%s\t}\n",
 		indent, indent, auth.timeout(), indent, auth.timeout(), indent)
 	if auth.ForwardS3Headers {
 		fmt.Fprintf(out, "%s\tcopy_headers", indent)
-		for i, header := range s3RequestHeaders {
+		for i, header := range s3RequiredHeaders {
 			fmt.Fprintf(out, " %s>X-Ship-S3-%d", header, i)
 		}
-		out.WriteByte('\n')
+		fmt.Fprintf(out, " %s>X-Ship-S3-Token\n", s3TokenHeader)
 	}
 	writeCaddyClientIP(out, indent+"\t", trust)
 	fmt.Fprintf(out, "%s}\n", indent)
 	if auth.ForwardS3Headers {
-		for i := range s3RequestHeaders {
-			fmt.Fprintf(out, "%svars ship_s3_%d {http.request.header.X-Ship-S3-%d}\n%srequest_header -X-Ship-S3-%d\n", indent, i, i, indent, i)
+		for i, header := range s3RequiredHeaders {
+			fmt.Fprintf(out, "%srespond @ship_s3_missing_%d 502\n", indent, i)
+			fmt.Fprintf(out, "%srequest_header %s {http.request.header.X-Ship-S3-%d}\n%srequest_header -X-Ship-S3-%d\n", indent, header, i, indent, i)
 		}
+		fmt.Fprintf(out, "%srequest_header -%s\n", indent, s3TokenHeader)
+		fmt.Fprintf(out, "%srequest_header @ship_s3_token %s {http.request.header.X-Ship-S3-Token}\n", indent, s3TokenHeader)
+		fmt.Fprintf(out, "%srequest_header -X-Ship-S3-Token\n", indent)
 	}
 }
 

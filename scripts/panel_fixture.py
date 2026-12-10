@@ -92,6 +92,8 @@ class Backend(BaseHTTPRequestHandler):
         failure = self.headers.get("X-Smoke-Authorization")
         if failure == "error":
             self.reply(503)
+        elif failure == "unsigned":
+            self.reply(204)
         elif failure == "timeout":
             time.sleep(4)
             self.close_connection = True

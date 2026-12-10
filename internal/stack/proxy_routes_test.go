@@ -140,8 +140,9 @@ func TestStorageAuthorizationPrecedesRewritingAndForwarding(t *testing.T) {
 	assertProxyOrder(t, data, "@ship_private_auth path /internal/authorize /internal/authorize/*", "respond @ship_private_auth 404",
 		"request_header -X-Ship-S3-0", "forward_auth http://panel:80", "uri /internal/authorize",
 		"response_header_timeout 2s", "copy_headers Authorization>X-Ship-S3-0", "header_up X-Forwarded-For {client_ip}",
-		"vars ship_s3_0", "strip_prefix /storage", "reverse_proxy http://silo:9000", "header_up -Cookie",
-		"header_up Authorization {vars.ship_s3_0}", "reverse_proxy http://panel:80")
+		"respond @ship_s3_missing_0 502", "request_header Authorization {http.request.header.X-Ship-S3-0}",
+		"request_header -X-Amz-Security-Token", "request_header @ship_s3_token X-Amz-Security-Token",
+		"strip_prefix /storage", "reverse_proxy http://silo:9000", "header_up -Cookie", "reverse_proxy http://panel:80")
 	if err := route.Validate(Proxy{Provider: "nginx"}); err == nil {
 		t.Fatal("accepted authorization with an unsupported renderer")
 	}

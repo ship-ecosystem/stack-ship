@@ -91,18 +91,34 @@ verify_routes() {
 	[ "$(request "$base/application")" = 'panel fallback' ]
 	[ "$(request "$base/strip/example")" = '/example' ]
 	[ "$(request "$base/strip")" = '/' ]
-	request --http1.1 -D "$tmp/ws.headers" -o /dev/null \
-		-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
-		-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$base/app/key" || true
-	tr -d '\r' < "$tmp/ws.headers" | grep -q '^HTTP/1.1 101 '
-	tr -d '\r' < "$tmp/ws.headers" | grep -iq '^X-Ship-WebSocket-Path: /app/key$'
+	python3 - "$base" "$host" <<'PY'
+from contextlib import closing
+from http.client import HTTPConnection
+import sys
+from urllib.parse import urlsplit
+
+address = urlsplit(sys.argv[1])
+with closing(HTTPConnection(address.hostname, address.port, timeout=6)) as connection:
+    connection.request("GET", "/app/key", headers={
+        "Host": sys.argv[2],
+        "Connection": "Upgrade",
+        "Upgrade": "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+    })
+    response = connection.getresponse()
+    assert response.status == 101, response.status
+    assert response.getheader("X-Ship-WebSocket-Path") == "/app/key"
+    assert response.getheader("Sec-WebSocket-Accept") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+PY
 
 	url=$base/storage/panel-private/object.txt
 	[ "$(request -w '%{http_code}' -o /dev/null -H 'Cookie: session=approved' "$base/internal/authorize")" = '404' ]
 	[ "$(request -w '%{http_code}' -o /dev/null "$url")" = '403' ]
 	[ "$(request "$url")" = 'panel denied' ]
-	[ "$(request -H 'Cookie: session=approved' -H 'Authorization: client-value' -H 'X-Ship-S3-0: client-value' "$url")" = 'private panel object' ]
+	[ "$(request -H 'Cookie: session=approved' -H 'Authorization: client-value' -H 'X-Ship-S3-0: client-value' -H 'X-Amz-Security-Token: client-value' "$url")" = 'private panel object' ]
 	[ "$(request -w '%{http_code}' -o /dev/null -H 'Cookie: session=approved' -H 'X-Smoke-Authorization: error' "$url")" = '503' ]
+	[ "$(request -w '%{http_code}' -o /dev/null -H 'Cookie: session=approved' -H 'X-Smoke-Authorization: unsigned' "$url")" = '502' ]
 	case "$(request -w '%{http_code}' -o /dev/null -H 'Cookie: session=approved' -H 'X-Smoke-Authorization: timeout' "$url")" in
 		5??) ;;
 		*) return 1 ;;
