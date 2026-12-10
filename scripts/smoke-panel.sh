@@ -15,6 +15,8 @@ stack=$tmp/stack
 app=$tmp/app
 dev_port=${SHIP_PANEL_DEV_PORT:-18081}
 prod_port=${SHIP_PANEL_PROD_PORT:-18082}
+dev_https_port=${SHIP_PANEL_DEV_HTTPS_PORT:-18481}
+prod_https_port=${SHIP_PANEL_PROD_HTTPS_PORT:-18482}
 mkdir "$stack" "$app"
 cp "$binary" "$stack/ship"
 cp "$(dirname "$0")/panel_fixture.py" "$app/"
@@ -38,7 +40,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 stack_cli init --no-interaction --name "$network" --network "$network" --service silo --proxy caddy \
-	--http-port "$dev_port" --production-bind 127.0.0.1 --production-http-port "$prod_port" \
+	--http-port "$dev_port" --https-port "$dev_https_port" --production-bind 127.0.0.1 \
+	--production-http-port "$prod_port" --production-https-port "$prod_https_port" \
 	--development-route panel.localhost=panel-web:8000,http,off --production-route panel.localhost=panel.example.test,off
 python3 - "$stack/ship-stack.json" <<'PY'
 import json
@@ -69,11 +72,21 @@ services:
     volumes: [./panel_fixture.py:/panel_fixture.py:ro]
     env_file: ['$stack/.env']
     networks: [shared]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=2).close()"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
   panel-reverb:
     image: python:3.14-alpine
     command: [python, /panel_fixture.py, '8080']
     volumes: [./panel_fixture.py:/panel_fixture.py:ro]
     networks: [shared]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=2).close()"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
 networks:
   shared:
     external: true
@@ -138,7 +151,7 @@ start_release() {
 
 stack_cli check
 stack_cli up --wait-timeout 180
-app_compose up --detach
+app_compose up --detach --wait
 app_compose exec -T panel-web python /panel_fixture.py seed
 base=http://127.0.0.1:$dev_port
 host=panel.localhost
@@ -150,7 +163,7 @@ case "$(request -w '%{http_code}' -o /dev/null -H 'Cookie: session=approved' "$b
 	5??) ;;
 	*) exit 1 ;;
 esac
-app_compose start panel-web
+app_compose up --detach --wait panel-web
 release_compose down
 release=
 
