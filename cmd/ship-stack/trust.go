@@ -52,6 +52,15 @@ func trustedProxies(ctx context.Context, term *ui.Terminal, dir string, args []s
 		return fmt.Errorf("unknown environment %q; choose development or production", *environment)
 	}
 	if action == "schedule" {
+		if !remove && !stack.IsTrustRelease(dir) {
+			config, err := stack.Load(dir)
+			if err != nil {
+				return err
+			}
+			if config.ForEnvironment(*environment).Proxy.Caddyfile != "" {
+				return fmt.Errorf("%s trusted proxies are configured in the custom Caddyfile", *environment)
+			}
+		}
 		if err := stack.ScheduleTrust(ctx, dir, *environment, remove); err != nil {
 			return err
 		}

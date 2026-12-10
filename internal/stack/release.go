@@ -145,7 +145,7 @@ func (p *Project) production(tag string) (*production, error) {
 	if err := p.validateFiles(); err != nil {
 		return nil, err
 	}
-	if len(p.Config.Services) == 0 && len(p.Config.ForEnvironment(Production).Routes) == 0 {
+	if len(p.Config.Services) == 0 && p.Config.ForEnvironment(Production).Proxy.Provider == "none" {
 		return nil, errors.New("configure a production proxy endpoint or select shared services before building a production release")
 	}
 	data, settings, err := p.productionSettings()
@@ -248,16 +248,27 @@ func portableProxy(dir, name string, service map[string]any) error {
 }
 
 func (b *production) run(ctx context.Context, docker Docker) error {
-	if err := b.proxy.validate(ctx, docker, b.project); err != nil {
-		return err
+	custom := b.proxy != nil && b.proxy.config.Proxy.Caddyfile != ""
+	if !custom {
+		if err := b.proxy.validate(ctx, docker, b.project); err != nil {
+			return err
+		}
 	}
 	if len(b.images) == 0 {
 		return nil
 	}
-	docker.Dir = b.dir
+	buildDocker := docker
+	buildDocker.Dir = b.dir
 	// The production file is the source of truth even when the local stack is running.
-	docker.IgnoreEnv = b.settings.Referenced
-	return docker.build(ctx, "compose", "--env-file", EnvFile, "-f", "docker-compose.yml", "build", "--pull")
+	buildDocker.IgnoreEnv = b.settings.Referenced
+	if err := buildDocker.build(ctx, "compose", "--env-file", EnvFile, "-f", "docker-compose.yml", "build", "--pull"); err != nil {
+		return err
+	}
+	if custom {
+		b.proxy.validationImage = b.services[ProxyName]["image"].(string)
+		return b.proxy.validate(ctx, docker, b.project)
+	}
+	return nil
 }
 
 func releaseSettings(compose []byte, values map[string]string) releaseEnv {
@@ -492,13 +503,12 @@ func (p *Project) releaseManifest(ctx context.Context, docker Docker, b *product
 	}
 	production := p.Config.ForEnvironment(Production)
 	if production.Proxy.Provider != "none" {
-		for _, port := range []int{80, 443} {
-			for _, route := range production.Routes {
-				if (port == 80 && route.TLS != "files") || (port == 443 && route.TLS != "off") {
-					m.HTTP = append(m.HTTP, releaseHTTP{Service: ProxyName, Port: port, Role: "site"})
-					break
-				}
-			}
+		http, https := proxyListeners(production)
+		if http {
+			m.HTTP = append(m.HTTP, releaseHTTP{Service: ProxyName, Port: 80, Role: "site"})
+		}
+		if https {
+			m.HTTP = append(m.HTTP, releaseHTTP{Service: ProxyName, Port: 443, Role: "site"})
 		}
 	}
 	for _, service := range ServiceNames(p.Config) {

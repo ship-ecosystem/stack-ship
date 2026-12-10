@@ -65,6 +65,9 @@ func (p *Project) StoreTrustSetup(environment string, policy *TrustPolicy) error
 }
 
 func (p *Project) RefreshTrust(ctx context.Context, docker Docker, environment string, requested *TrustPolicy) (string, error) {
+	if p.Config.ForEnvironment(environment).Proxy.Caddyfile != "" {
+		return "", fmt.Errorf("%s trusted proxies are configured in the custom Caddyfile", environment)
+	}
 	unlock, err := p.LockProxyUpdate(environment)
 	if err != nil {
 		return "", err

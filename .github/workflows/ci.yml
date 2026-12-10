@@ -44,3 +44,4 @@ jobs:
       - run: npm ci --prefix .ship-spec
       - run: go build -o ./bin/ship-stack ./cmd/ship-stack
       - run: SHIP_SPEC_DIR="$PWD/.ship-spec" scripts/smoke.sh ./bin/ship-stack
+      - run: SHIP_SPEC_DIR="$PWD/.ship-spec" sh scripts/smoke-panel.sh ./bin/ship-stack

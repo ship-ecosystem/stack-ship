@@ -17,6 +17,8 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
   - [Development HTTPS and production domains](#development-https-and-production-domains)
   - [Trust the development CA](#trust-the-development-ca)
   - [Customize the proxy](#customize-the-proxy)
+  - [Use a complete Caddyfile](#use-a-complete-caddyfile)
+  - [Route paths on one hostname](#route-paths-on-one-hostname)
   - [Trusted proxies and visitor IPs](#trusted-proxies-and-visitor-ips)
 - [Stack files and commands](#stack-files-and-commands)
 - [Build and release](#build-and-release)
@@ -214,6 +216,8 @@ In each app's `ship.json`, add the name of the shared network and use a unique C
 
 For PHP with a separate web server, give that HTTP service its own name and target it in the route. For any app, use its actual service and port from its generated Compose file or the `http` entries in its `release.json`. Ship attaches the app and HTTP services to external networks. A worker without an HTTP endpoint that needs shared backing services may require a Compose override to attach it to the same network.
 
+Run `./ship upstreams --release ../app/dist/ship/1.0.0 --network acme-shared` to list the released endpoints and check the network. Add `--app-release ../app/dist/ship/1.0.0` when running interactive `init` to choose the default upstream from the release. Supply the public hostname and any path rules from your app's configuration.
+
 An app using Docker Compose directly can join the same external network. Give the app a unique network alias to use as its proxy upstream.
 
 ```yaml
@@ -345,6 +349,43 @@ http:
     route-1:
       middlewares: [security-headers]
 ```
+
+### Use a complete Caddyfile
+
+Put the development and production Caddyfiles in the stack project, then select either or both with `init`.
+
+```sh
+./ship init --no-interaction --proxy caddy \
+  --caddyfile Caddyfile.development \
+  --production-caddyfile Caddyfile.production
+./ship check
+./ship up
+./ship release --tag 1.0.0
+```
+
+Use project-relative paths. Each selected file supplies that environment's entire Caddy configuration, including global options, sites, and upstream behavior. Put any Caddy snippets it imports inside the file so it can travel with the release. Stack Ship validates the file with its Caddy runtime, mounts it for development, and copies it into the production image. Stack Ship publishes the configured host ports to Caddy's container ports 80 and 443. For manual TLS files, keep a matching route with `tls: "files"` so Ship mounts and packages the corresponding files under `/etc/ship-stack/certs/`.
+
+A supplied Caddyfile owns trusted peers and forwarded headers. Copy your current policy into its global `servers` settings and apply it to its reverse proxies before switching. Remove any Ship-managed refresh schedule for that environment with `./ship trust schedule --environment ENV --remove`. Stack Ship retains the saved policy for use with generated routes. Pass an empty value to `--caddyfile` or `--production-caddyfile` to return that environment to generated configuration. [Laravel migration and visitor IP checks](docs/laravel-panel.md)
+
+### Route paths on one hostname
+
+In `ship-stack.json`, add a `paths` array to a generated route. Caddy, NGINX, and Traefik check these entries in order. A prefix matches itself and its descendants. For example, `/app` matches `/app/key`. The route's existing `service`, `port`, and `protocol` handle everything else. Use `stripPrefix: true` to remove the matching prefix before forwarding. Path rules default to HTTP and also accept `"protocol": "https"`.
+
+```json
+{
+  "service": "panel-web",
+  "port": 80,
+  "protocol": "http",
+  "development": {"host": "panel.localhost", "tls": "local"},
+  "production": {"host": "panel.example.com", "tls": "public"},
+  "paths": [
+    {"prefix": "/app", "service": "panel-reverb", "port": 8080},
+    {"prefix": "/storage", "service": "storage-gateway", "port": 9000, "stripPrefix": true}
+  ]
+}
+```
+
+Run `./ship init --no-interaction` to regenerate after editing the saved routes. For private storage on a generated Caddy route, add an `authorization` block to the storage path. [Laravel authorization and private Silo objects](docs/laravel-panel.md)
 
 ### Trusted proxies and visitor IPs
 

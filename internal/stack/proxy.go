@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -31,14 +32,13 @@ func (p *Plan) proxy(config Config, overrides proxyLayers) (map[string]any, map[
 func (p *Plan) proxyWithTrust(config Config, overrides proxyLayers, trust *ProxyTrust) (map[string]any, map[string]any, error) {
 	routes := slices.Clone(config.Routes)
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.Host, b.Host) })
-	var http, https, files bool
+	http, https := proxyListeners(config)
+	var files bool
 	var domains []string
 	for _, route := range routes {
 		if route.TLS == "public" {
 			domains = append(domains, route.Host)
 		}
-		http = http || route.TLS == "off" || route.TLS == "public"
-		https = https || route.TLS != "off"
 		files = files || route.TLS == "files"
 	}
 	ports := []string{}
@@ -71,8 +71,10 @@ COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
 `)
 		p.Assets[path+"/Caddyfile"] = caddyConfig(routes, len(domains) > 0, overrides["Caddyfile.override"], trust)
 		dataVolume, configVolume := "proxy_data", "proxy_config"
-		if len(localHosts(config)) > 0 {
+		if len(localHosts(config)) > 0 || (config.development && config.Proxy.Caddyfile != "") {
 			dataVolume, configVolume = "proxy_development_data", "proxy_development_config"
+		}
+		if len(localHosts(config)) > 0 && config.Proxy.Caddyfile == "" {
 			model["healthcheck"] = map[string]any{
 				"test":     []string{"CMD-SHELL", "test -s " + caddyCA},
 				"interval": "1s", "timeout": "2s", "retries": 10,
@@ -135,6 +137,15 @@ RUN apk upgrade --no-cache \
 	return model, acme, nil
 }
 
+func proxyListeners(config Config) (http, https bool) {
+	http, https = config.Proxy.Caddyfile != "", config.Proxy.Caddyfile != ""
+	for _, route := range config.Routes {
+		http = http || route.TLS == "off" || route.TLS == "public"
+		https = https || route.TLS != "off"
+	}
+	return http, https
+}
+
 func (p *Plan) patchAlpineImage(model map[string]any, path, name, image string) {
 	p.proxyBuild(model, path, name, "FROM "+image+"\nARG SHIP_IMAGE_PATCH_DATE\nRUN apk upgrade --no-cache\n")
 }
@@ -195,22 +206,8 @@ func caddyConfig(routes []Route, automatic bool, overrides []proxyFragment, trus
 			fmt.Fprintf(&out, "\ttls %s %s\n", crt, key)
 		}
 		writeProxyFragments(&out, overrides)
-		scheme, address := backend(route)
-		fmt.Fprintf(&out, "\treverse_proxy %s://%s", scheme, address)
-		if route.Protocol == "grpcs" || trust != nil {
-			out.WriteString(" {\n")
-			if route.Protocol == "grpcs" {
-				out.WriteString("\t\ttransport http {\n\t\t\tversions 2\n\t\t}\n")
-			}
-			if trust != nil {
-				out.WriteString("\t\theader_up X-Forwarded-For {client_ip}\n\t\theader_up X-Real-IP {client_ip}\n")
-				for _, header := range trust.stripHeaders() {
-					fmt.Fprintf(&out, "\t\theader_up -%s\n", header)
-				}
-			}
-			out.WriteString("\t}")
-		}
-		out.WriteString("\n}\n\n")
+		writeCaddyRoutes(&out, route, trust)
+		out.WriteString("}\n\n")
 	}
 	return []byte(out.String())
 }
@@ -257,34 +254,48 @@ func nginxConfig(routes []Route, http, https bool, domains []string, overrides [
 			out.WriteString("    http2 on;\n")
 		}
 		writeProxyFragments(&out, overrides)
-		fmt.Fprintf(&out, "    location / {\n        set $ship_backend %s://%s:%d;\n", route.Protocol, route.Service, route.Port)
-		if grpc {
-			out.WriteString("        grpc_pass $ship_backend;\n        grpc_set_header Host $host;\n        grpc_set_header X-Forwarded-Proto $scheme;\n")
-			if route.Protocol == "grpcs" {
-				fmt.Fprintf(&out, "        grpc_ssl_server_name on;\n        grpc_ssl_name %s;\n        grpc_ssl_verify on;\n        grpc_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;\n", route.Service)
+		for _, rule := range route.Paths {
+			prefix := regexp.QuoteMeta(rule.Prefix)
+			fmt.Fprintf(&out, "    location ~ ^%s(?:/|$) {\n", prefix)
+			var rewrite string
+			if rule.StripPrefix {
+				rewrite = fmt.Sprintf("        rewrite ^%s(?:/(.*))?$ /$1 break;\n", prefix)
 			}
-		} else {
-			out.WriteString("        proxy_pass $ship_backend;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $ship_connection;\n        proxy_buffering off;\n")
-			if trust == nil {
-				out.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-			}
-			if route.Protocol == "https" {
-				fmt.Fprintf(&out, "        proxy_ssl_server_name on;\n        proxy_ssl_name %s;\n        proxy_ssl_verify on;\n        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;\n", route.Service)
-			}
+			writeNginxUpstream(&out, rule.Upstream(), trust, rewrite)
+			out.WriteString("    }\n")
 		}
-		if trust != nil {
-			directive := "proxy_set_header"
-			if grpc {
-				directive = "grpc_set_header"
-			}
-			fmt.Fprintf(&out, "        %s X-Forwarded-For $ship_client_ip;\n        %s X-Real-IP $ship_client_ip;\n", directive, directive)
-			for _, header := range trust.stripHeaders() {
-				fmt.Fprintf(&out, "        %s %s \"\";\n", directive, header)
-			}
-		}
+		out.WriteString("    location / {\n")
+		writeNginxUpstream(&out, route, trust, "")
 		out.WriteString("    }\n}\n")
 	}
 	return []byte(out.String())
+}
+
+func writeNginxUpstream(out *strings.Builder, route Route, trust *ProxyTrust, rewrite string) {
+	fmt.Fprintf(out, "        set $ship_backend %s://%s:%d;\n", route.Protocol, route.Service, route.Port)
+	out.WriteString(rewrite)
+	directive := "proxy_set_header"
+	if strings.HasPrefix(route.Protocol, "grpc") {
+		directive = "grpc_set_header"
+		out.WriteString("        grpc_pass $ship_backend;\n        grpc_set_header Host $host;\n        grpc_set_header X-Forwarded-Proto $scheme;\n")
+		if route.Protocol == "grpcs" {
+			fmt.Fprintf(out, "        grpc_ssl_server_name on;\n        grpc_ssl_name %s;\n        grpc_ssl_verify on;\n        grpc_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;\n", route.Service)
+		}
+	} else {
+		out.WriteString("        proxy_pass $ship_backend;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $ship_connection;\n        proxy_buffering off;\n")
+		if trust == nil {
+			out.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		}
+		if route.Protocol == "https" {
+			fmt.Fprintf(out, "        proxy_ssl_server_name on;\n        proxy_ssl_name %s;\n        proxy_ssl_verify on;\n        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;\n", route.Service)
+		}
+	}
+	if trust != nil {
+		fmt.Fprintf(out, "        %s X-Forwarded-For $ship_client_ip;\n        %s X-Real-IP $ship_client_ip;\n", directive, directive)
+		for _, header := range trust.stripHeaders() {
+			fmt.Fprintf(out, "        %s %s \"\";\n", directive, header)
+		}
+	}
 }
 
 func writeProxyFragments(out *strings.Builder, fragments []proxyFragment) {
@@ -306,7 +317,7 @@ func traefikConfig(routes []Route, overrides proxyLayers, trust *ProxyTrust) ([]
 		"entryPoints": map[string]any{"web": map[string]any{"address": ":80"}, "websecure": map[string]any{"address": ":443"}},
 		"providers":   map[string]any{"file": map[string]any{"filename": traefikRoutesPath}},
 	}
-	routers, services := map[string]any{}, map[string]any{}
+	routers, services, middlewares := map[string]any{}, map[string]any{}, map[string]any{}
 	var certificates []map[string]string
 	var public bool
 	for _, route := range routes {
@@ -330,15 +341,33 @@ func traefikConfig(routes []Route, overrides proxyLayers, trust *ProxyTrust) ([]
 		}
 		router["entryPoints"] = []string{entry}
 		routers[id] = router
-		scheme, address := backend(route)
-		services[id] = map[string]any{"loadBalancer": map[string]any{"servers": []map[string]string{{"url": scheme + "://" + address}}}}
+		services[id] = traefikUpstream(route)
+		if len(route.Paths) > 0 {
+			router["priority"] = 1
+		}
+		for i, path := range route.Paths {
+			pathID := fmt.Sprintf("%s-path-%d", id, i+1)
+			pathRouter := maps.Clone(router)
+			pathRouter["rule"] = fmt.Sprintf("%s && (Path(`%s`) || PathPrefix(`%s/`))", rule, path.Prefix, path.Prefix)
+			pathRouter["service"] = pathID
+			pathRouter["priority"] = len(route.Paths) + 1 - i
+			if path.StripPrefix {
+				pathRouter["middlewares"] = []string{pathID}
+				middlewares[pathID] = map[string]any{"stripPrefix": map[string]any{"prefixes": []string{path.Prefix}}}
+			}
+			routers[pathID] = pathRouter
+			services[pathID] = traefikUpstream(path.Upstream())
+		}
 	}
 	http := map[string]any{"routers": routers, "services": services}
 	if public {
 		static["certificatesResolvers"] = map[string]any{"ship": map[string]any{"acme": map[string]any{
 			"storage": "/acme/acme.json", "caServer": letsencryptDirectory, "httpChallenge": map[string]any{"entryPoint": "web"},
 		}}}
-		http["middlewares"] = map[string]any{"ship-https": map[string]any{"redirectScheme": map[string]any{"scheme": "https", "permanent": true}}}
+		middlewares["ship-https"] = map[string]any{"redirectScheme": map[string]any{"scheme": "https", "permanent": true}}
+	}
+	if len(middlewares) > 0 {
+		http["middlewares"] = middlewares
 	}
 	dynamic := map[string]any{"http": http}
 	if len(certificates) > 0 {
@@ -373,4 +402,9 @@ func traefikConfig(routes []Route, overrides proxyLayers, trust *ProxyTrust) ([]
 	}
 	routing, err := yamlFile(dynamic)
 	return configuration, routing, err
+}
+
+func traefikUpstream(route Route) map[string]any {
+	scheme, address := backend(route)
+	return map[string]any{"loadBalancer": map[string]any{"servers": []map[string]string{{"url": scheme + "://" + address}}}}
 }

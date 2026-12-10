@@ -91,6 +91,8 @@ func run(ctx context.Context, args []string) error {
 	switch command {
 	case "init":
 		return initialize(ctx, dir, args)
+	case "upstreams":
+		return showUpstreams(term, args)
 	case "tls":
 		return exportCA(ctx, dir, args)
 	case "trust":
@@ -165,6 +167,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 		return nil
 	})
 	proxy := set.String("proxy", "", "Select none, caddy, nginx or traefik")
+	caddyfile := set.String("caddyfile", "", "Use a complete development Caddyfile; pass an empty value to clear it")
+	productionCaddyfile := set.String("production-caddyfile", "", "Use a complete production Caddyfile; pass an empty value to clear it")
+	appRelease := set.String("app-release", "", "Offer upstreams from a Ship release during interactive route setup")
 	bind := set.String("bind", "", "Proxy bind address (127.0.0.1 or 0.0.0.0)")
 	httpPort := set.Int("http-port", 0, "Proxy HTTP host port")
 	httpsPort := set.Int("https-port", 0, "Proxy HTTPS host port")
@@ -225,6 +230,9 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	}
 	if *proxy != "" {
 		config.Proxy.Provider = *proxy
+		if *proxy != "caddy" {
+			config.Proxy.Caddyfile, config.Proxy.ProductionCaddyfile = "", ""
+		}
 	}
 	if *bind != "" {
 		config.Proxy.Bind = *bind
@@ -235,6 +243,10 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	}
 	set.Visit(func(option *flag.Flag) {
 		switch option.Name {
+		case "caddyfile":
+			config.Proxy.Caddyfile = *caddyfile
+		case "production-caddyfile":
+			config.Proxy.ProductionCaddyfile = *productionCaddyfile
 		case "http-port":
 			config.Proxy.HTTPPort = *httpPort
 		case "https-port":
@@ -278,8 +290,18 @@ func initialize(ctx context.Context, dir string, args []string) error {
 		return err
 	}
 	trust := map[string]trustSetupChoice{}
+	var application *stack.AppRelease
+	if *appRelease != "" {
+		if *noInteraction {
+			return errors.New("use ./ship upstreams --release FILE to list upstreams without prompts")
+		}
+		application, err = stack.ReadAppRelease(*appRelease)
+		if err != nil {
+			return err
+		}
+	}
 	if !*noInteraction {
-		config, err = wizard(term, dir, config, old != nil, trust)
+		config, err = wizard(term, dir, config, old != nil, trust, application)
 		if err != nil {
 			return err
 		}
@@ -380,13 +402,20 @@ func printProxyRoutes(term *ui.Terminal, config stack.Config, environments ...st
 	}
 	for _, environment := range environments {
 		effective := config.ForEnvironment(environment)
+		if effective.Proxy.Caddyfile != "" {
+			rows = append(rows, []string{environment, effective.Proxy.Caddyfile, "Custom Caddyfile", "—", "—"})
+			continue
+		}
 		for _, route := range effective.Routes {
 			rows = append(rows, []string{environment, stack.RouteURL(effective.Proxy, route), fmt.Sprintf("%s:%d", route.Service, route.Port), route.Protocol, route.TLS})
+			for _, rule := range route.Paths {
+				rows = append(rows, []string{environment, stack.RouteURL(effective.Proxy, route) + rule.Prefix, fmt.Sprintf("%s:%d", rule.Service, rule.Port), rule.Upstream().Protocol, route.TLS})
+			}
 		}
 	}
 	if len(rows) > 0 {
 		term.Section("Proxy routes")
-		term.Table([]string{"Environment", "URL", "Upstream", "Protocol", "TLS"}, rows)
+		term.Table([]string{"Environment", "URL or Caddyfile", "Upstream", "Protocol", "TLS"}, rows)
 	}
 }
 

@@ -54,8 +54,12 @@ type proxyRecipe struct {
 }
 
 func (p *Project) proxyConfiguration(environment string, includeBase bool) (*proxyOverrides, error) {
-	if p.Config.ForEnvironment(environment).Proxy.Provider == "none" {
+	config := p.Config.ForEnvironment(environment)
+	if config.Proxy.Provider == "none" {
 		return nil, nil
+	}
+	if config.Proxy.Caddyfile != "" {
+		return p.customCaddyfile(config)
 	}
 	policy, err := LoadTrustPolicy(p.Dir, environment)
 	if err != nil {
@@ -115,7 +119,8 @@ func (recipe proxyRecipe) render(environment string, includeBase bool, policy *T
 			present = append(present, fragment.Name)
 		}
 	}
-	if image == "" || (!includeBase && policy == nil && len(present) == 0 && len(localHosts(config)) == 0) {
+	hasPathRules := slices.ContainsFunc(config.Routes, func(route Route) bool { return len(route.Paths) > 0 })
+	if image == "" || (!includeBase && policy == nil && len(present) == 0 && len(localHosts(config)) == 0 && !hasPathRules) {
 		return nil, nil
 	}
 	trust, err := policy.effective()
@@ -309,6 +314,11 @@ func (o *proxyOverrides) validate(ctx context.Context, docker Docker, p *Project
 	image := o.image
 	if o.validationImage != "" {
 		image = o.validationImage
+	} else if o.config.Proxy.Caddyfile != "" {
+		image, err = p.buildCaddyValidator(ctx, docker, dir)
+		if err != nil {
+			return err
+		}
 	}
 	args = append(args, image)
 	args = append(args, command...)

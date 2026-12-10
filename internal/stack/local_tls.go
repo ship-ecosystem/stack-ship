@@ -164,7 +164,7 @@ func (a localAuthority) ensureSite(dir, host string, now time.Time) ([]byte, err
 
 func (p *Project) DevelopmentCA(ctx context.Context, docker Docker) ([]byte, error) {
 	config := p.Config.ForEnvironment(Development)
-	if len(localHosts(config)) == 0 {
+	if len(localHosts(config)) == 0 && config.Proxy.Caddyfile == "" {
 		return nil, errors.New("no development route uses local TLS")
 	}
 	if config.Proxy.Provider == "caddy" {

@@ -36,20 +36,23 @@ var (
 )
 
 type Config struct {
-	Name      string            `json:"name"`
-	Network   string            `json:"network"`
-	Services  map[string]string `json:"services"`
-	SiloImage string            `json:"siloImage,omitempty"`
-	Proxy     Proxy             `json:"proxy"`
-	Routes    []Route           `json:"routes"`
+	Name        string            `json:"name"`
+	Network     string            `json:"network"`
+	Services    map[string]string `json:"services"`
+	SiloImage   string            `json:"siloImage,omitempty"`
+	Proxy       Proxy             `json:"proxy"`
+	Routes      []Route           `json:"routes"`
+	development bool
 }
 
 type Proxy struct {
-	Provider   string    `json:"provider"`
-	HTTPPort   int       `json:"httpPort"`
-	HTTPSPort  int       `json:"httpsPort"`
-	Bind       string    `json:"bind"`
-	Production *Listener `json:"production,omitempty"`
+	Provider            string    `json:"provider"`
+	HTTPPort            int       `json:"httpPort"`
+	HTTPSPort           int       `json:"httpsPort"`
+	Bind                string    `json:"bind"`
+	Production          *Listener `json:"production,omitempty"`
+	Caddyfile           string    `json:"caddyfile,omitempty"`
+	ProductionCaddyfile string    `json:"productionCaddyfile,omitempty"`
 }
 
 type Listener struct {
@@ -64,13 +67,14 @@ type Endpoint struct {
 }
 
 type Route struct {
-	Host        string    `json:"host,omitempty"`
-	Service     string    `json:"service"`
-	Port        int       `json:"port"`
-	Protocol    string    `json:"protocol"`
-	TLS         string    `json:"tls,omitempty"`
-	Development *Endpoint `json:"development,omitempty"`
-	Production  *Endpoint `json:"production,omitempty"`
+	Host        string     `json:"host,omitempty"`
+	Service     string     `json:"service"`
+	Port        int        `json:"port"`
+	Protocol    string     `json:"protocol"`
+	TLS         string     `json:"tls,omitempty"`
+	Development *Endpoint  `json:"development,omitempty"`
+	Production  *Endpoint  `json:"production,omitempty"`
+	Paths       []PathRule `json:"paths,omitempty"`
 	position    int
 }
 
@@ -104,6 +108,15 @@ func (c Config) ForEnvironment(environment string) Config {
 		return strings.Compare(a.Endpoint(Development).Host, b.Endpoint(Development).Host)
 	})
 	listener := c.Proxy.Production
+	c.development = environment == Development
+	if environment == Production {
+		c.Proxy.Caddyfile = c.Proxy.ProductionCaddyfile
+		if listener == nil && c.Proxy.Caddyfile != "" {
+			standard := DefaultProductionListener()
+			listener = &standard
+		}
+	}
+	c.Proxy.ProductionCaddyfile = ""
 	c.Routes = []Route{}
 	positions := make(map[string]int, len(routes))
 	for i, route := range routes {
@@ -127,7 +140,7 @@ func (c Config) ForEnvironment(environment string) Config {
 		c.Proxy = c.Proxy.WithListener(*listener)
 	}
 	c.Proxy.Production = nil
-	if len(c.Routes) == 0 {
+	if len(c.Routes) == 0 && c.Proxy.Caddyfile == "" {
 		c.Proxy.Provider = "none"
 	}
 	return c
@@ -196,11 +209,22 @@ func (c Config) Validate() error {
 			return errors.New("proxy routes require caddy, nginx or traefik")
 		}
 	case "caddy", "nginx", "traefik":
-		if len(c.Routes) == 0 {
-			return errors.New("configure at least one route when enabling a reverse proxy")
+		if len(c.Routes) == 0 && c.Proxy.Caddyfile == "" && c.Proxy.ProductionCaddyfile == "" {
+			return errors.New("configure at least one route or Caddyfile when enabling a reverse proxy")
 		}
 	default:
 		return fmt.Errorf("unknown reverse proxy %q", c.Proxy.Provider)
+	}
+	for _, file := range []string{c.Proxy.Caddyfile, c.Proxy.ProductionCaddyfile} {
+		if file == "" {
+			continue
+		}
+		if c.Proxy.Provider != "caddy" {
+			return errors.New("a custom Caddyfile requires the caddy provider")
+		}
+		if !ValidCaddyfile(file) {
+			return fmt.Errorf("Caddyfile %q must be a project-relative file path", file)
+		}
 	}
 	for _, route := range c.Routes {
 		if (route.Development != nil && (route.Host != "" || route.TLS != "")) || (route.Development == nil && route.Production != nil) {
@@ -286,7 +310,7 @@ func (r Route) Validate(proxy Proxy) error {
 	if strings.HasPrefix(r.Protocol, "grpc") && r.TLS == "off" && proxy.Provider != "nginx" {
 		return fmt.Errorf("%s: use HTTPS for a gRPC route", r.Host)
 	}
-	return nil
+	return validatePathRules(r, proxy)
 }
 
 func ParseService(value string) (string, string, error) {

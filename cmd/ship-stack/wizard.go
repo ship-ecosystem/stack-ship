@@ -13,7 +13,7 @@ import (
 	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
-func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, trust map[string]trustSetupChoice) (stack.Config, error) {
+func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, trust map[string]trustSetupChoice, release *stack.AppRelease) (stack.Config, error) {
 	var steps []func() error
 	optional := map[int]func() bool{}
 	addOptional := func(when func() bool, run func() error) {
@@ -86,10 +86,24 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 		return err
 	})
 	hasProxy := func() bool { return config.Proxy.Provider != "none" }
+	custom := func(environment string) bool {
+		return config.Proxy.Provider == "caddy" && config.ForEnvironment(environment).Proxy.Caddyfile != ""
+	}
 	addOptional(hasProxy, func() error { return proxyListener(term, &config.Proxy, stack.Development) })
-	addOptional(hasProxy, func() error { return proxyRoutes(term, &config) })
 	addOptional(func() bool {
-		return hasProxy() && slices.ContainsFunc(config.Routes, func(route stack.Route) bool { return route.Production != nil })
+		return hasProxy() && (!custom(stack.Development) || (!custom(stack.Production) && len(config.Routes) > 0))
+	}, func() error {
+		var upstreams []stack.ReleaseUpstream
+		if release != nil {
+			if err := release.CheckNetwork(config.Network); err != nil {
+				return err
+			}
+			upstreams = release.HTTP
+		}
+		return proxyRoutes(term, &config, upstreams)
+	})
+	addOptional(func() bool {
+		return hasProxy() && (custom(stack.Production) || slices.ContainsFunc(config.Routes, func(route stack.Route) bool { return route.Production != nil }))
 	}, func() error {
 		production := config.ForEnvironment(stack.Production)
 		if err := proxyListener(term, &production.Proxy, stack.Production); err != nil {
@@ -99,7 +113,9 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 		return nil
 	})
 	for _, environment := range []string{stack.Development, stack.Production} {
-		addOptional(func() bool { return config.ForEnvironment(environment).Proxy.Provider != "none" }, func() error {
+		addOptional(func() bool {
+			return !custom(environment) && config.ForEnvironment(environment).Proxy.Provider != "none"
+		}, func() error {
 			return chooseTrust(term, dir, environment, trust)
 		})
 	}
@@ -107,6 +123,9 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 		preview := config
 		if preview.Proxy.Provider == "none" {
 			preview.Routes = []stack.Route{}
+		}
+		if preview.Proxy.Provider != "caddy" {
+			preview.Proxy.Caddyfile, preview.Proxy.ProductionCaddyfile = "", ""
 		}
 		project, err := stack.Prepare(dir, preview)
 		if err != nil {
@@ -309,7 +328,7 @@ func proxyListener(term *ui.Terminal, proxy *stack.Proxy, environment string) er
 	return err
 }
 
-func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
+func proxyRoutes(term *ui.Terminal, config *stack.Config, upstreams []stack.ReleaseUpstream) error {
 	for {
 		choices := []ui.Option{{Key: "add", Label: "Add a route"}, {Key: "done", Label: "Continue"}}
 		for i, route := range config.Routes {
@@ -337,7 +356,7 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 				return err
 			}
 		case "add":
-			route, err := editRoute(term, config, stack.Route{}, -1)
+			route, err := editRoute(term, config, stack.Route{}, -1, upstreams)
 			if errors.Is(err, ui.Back) {
 				continue
 			}
@@ -360,7 +379,7 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 				config.Routes = slices.Delete(config.Routes, index, index+1)
 				continue
 			}
-			route, err := editRoute(term, config, config.Routes[index], index)
+			route, err := editRoute(term, config, config.Routes[index], index, upstreams)
 			if errors.Is(err, ui.Back) {
 				continue
 			}
@@ -372,7 +391,7 @@ func proxyRoutes(term *ui.Terminal, config *stack.Config) error {
 	}
 }
 
-func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index int) (stack.Route, error) {
+func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index int, upstreams []stack.ReleaseUpstream) (stack.Route, error) {
 	if route.Protocol == "" {
 		route.Protocol = "http"
 	}
@@ -392,6 +411,12 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 			var initial string
 			if route.Service != "" {
 				initial = fmt.Sprintf("%s:%d", route.Service, route.Port)
+			} else if len(upstreams) > 0 {
+				var err error
+				initial, err = pickUpstream(term, upstreams)
+				if err != nil {
+					return err
+				}
 			}
 			_, err := term.Text("Upstream service and port", "Example api-web:3000. Use the service name and its container port.", initial, func(value string) error {
 				service, portText, found := strings.Cut(value, ":")
@@ -572,10 +597,14 @@ func previewLines(project *stack.Project, trust map[string]trustSetupChoice) []s
 			lines = append(lines, section...)
 		}
 	}
-	if len(config.Routes) > 0 {
+	if config.Proxy.Provider != "none" {
 		for _, environment := range []string{stack.Development, stack.Production} {
 			effective := config.ForEnvironment(environment)
 			lines = append(lines, "", "Proxy routes · "+environment)
+			if effective.Proxy.Caddyfile != "" {
+				lines = append(lines, "  Caddyfile  "+effective.Proxy.Caddyfile)
+				continue
+			}
 			if len(effective.Routes) == 0 {
 				lines = append(lines, "  No proxy routes configured")
 				continue
@@ -583,6 +612,9 @@ func previewLines(project *stack.Project, trust map[string]trustSetupChoice) []s
 			lines = append(lines, fmt.Sprintf("  Listener  %s · HTTP %d · HTTPS %d", effective.Proxy.Bind, effective.Proxy.HTTPPort, effective.Proxy.HTTPSPort))
 			for _, route := range effective.Routes {
 				lines = append(lines, fmt.Sprintf("  %s  →  %s:%d  ·  TLS %s", stack.RouteURL(effective.Proxy, route), route.Service, route.Port, route.TLS))
+				for _, rule := range route.Paths {
+					lines = append(lines, fmt.Sprintf("    %s  →  %s:%d", rule.Prefix, rule.Service, rule.Port))
+				}
 			}
 			if choice, ok := trust[environment]; ok {
 				lines = append(lines, "  Trusted proxies  "+choice.summary())

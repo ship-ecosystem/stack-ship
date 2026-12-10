@@ -38,7 +38,7 @@ var reference = regexp.MustCompile(`\$\{SHIPSEED_([A-Z0-9_]+):([?-])([^}]*)\}`)
 var settingRef = regexp.MustCompile(`\$\{(STACK_[A-Z0-9_]+):[?-][^}]*\}`)
 
 func Build(config Config) (*Plan, error) {
-	if len(config.Services) == 0 && len(config.Routes) == 0 {
+	if len(config.Services) == 0 && len(config.Routes) == 0 && config.Proxy.Caddyfile == "" && config.Proxy.ProductionCaddyfile == "" {
 		return nil, errors.New("select at least one service or proxy route")
 	}
 	if err := config.Validate(); err != nil {

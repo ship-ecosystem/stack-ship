@@ -99,6 +99,14 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 			return errors.New("the stack name identifies its Compose volumes; use a separate directory for a new stack")
 		}
 	}
+	for _, environment := range []string{Development, Production} {
+		config := p.Config.ForEnvironment(environment)
+		if config.Proxy.Caddyfile != "" {
+			if _, err := p.customCaddyfile(config); err != nil {
+				return fmt.Errorf("%s: %w", environment, err)
+			}
+		}
+	}
 
 	updates, err := p.prepareEnvironments(previous)
 	if err != nil {

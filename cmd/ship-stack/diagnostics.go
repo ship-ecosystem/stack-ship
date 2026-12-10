@@ -54,6 +54,10 @@ func doctor(ctx context.Context, term *ui.Terminal, project *stack.Project, dock
 	rows := [][]string{{"Ship Stack", "OK", version}}
 	trustOK := true
 	for _, environment := range []string{stack.Development, stack.Production} {
+		if project.Config.ForEnvironment(environment).Proxy.Caddyfile != "" {
+			rows = append(rows, diagnostic("Trusted proxies · "+environment, "Configured in the custom Caddyfile", nil))
+			continue
+		}
 		value, err := stack.TrustDiagnostics(ctx, project.Dir, environment)
 		if value != "" || err != nil {
 			rows = append(rows, diagnostic("Trusted proxies · "+environment, value, err))
