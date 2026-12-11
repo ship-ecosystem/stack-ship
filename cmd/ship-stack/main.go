@@ -177,7 +177,10 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	productionHTTP := set.Int("production-http-port", 0, "Production proxy HTTP host port")
 	productionHTTPS := set.Int("production-https-port", 0, "Production proxy HTTPS host port")
 	var services, routes, developmentRoutes, productionRoutes repeated
+	var developmentPorts, productionPorts repeated
 	set.Var(&services, "service", "Select a SERVICE or NAME=PROVIDER; repeat to replace the service list")
+	set.Var(&developmentPorts, "publish-development", "Publish SERVICE:PORT on localhost; repeat to replace development selections or pass none")
+	set.Var(&productionPorts, "publish-production", "Publish SERVICE:PORT in production; repeat to replace production selections or pass none")
 	set.Var(&routes, "route", "Set HOST=SERVICE:PORT[,PROTOCOL[,TLS]]; repeat to replace the route list")
 	set.Var(&developmentRoutes, "development-route", "Set development HOST=SERVICE:PORT[,PROTOCOL[,TLS]]; repeat to replace the route list")
 	set.Var(&productionRoutes, "production-route", "Set DEV_HOST=PROD_HOST[,TLS]; use DEV_HOST= to remove the production endpoint")
@@ -266,8 +269,8 @@ func initialize(ctx context.Context, dir string, args []string) error {
 			if err != nil {
 				return err
 			}
-			if _, exists := config.Services[alias]; exists {
-				return fmt.Errorf("duplicate service name %q", alias)
+			if err := stack.ValidateNewServiceName(alias, config.Services); err != nil {
+				return err
 			}
 			config.Services[alias] = provider
 		}
@@ -289,7 +292,14 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if err := setProductionRoutes(config.Routes, productionRoutes); err != nil {
 		return err
 	}
+	if err := setPublishedPorts(&config, stack.Development, developmentPorts); err != nil {
+		return fmt.Errorf("--publish-development: %w", err)
+	}
+	if err := setPublishedPorts(&config, stack.Production, productionPorts); err != nil {
+		return fmt.Errorf("--publish-production: %w", err)
+	}
 	trust := map[string]trustSetupChoice{}
+	hostPorts := map[string]map[string]string{}
 	var application *stack.AppRelease
 	if *appRelease != "" {
 		if *noInteraction {
@@ -299,12 +309,18 @@ func initialize(ctx context.Context, dir string, args []string) error {
 		if err != nil {
 			return err
 		}
+		application.Requires.Networks = slices.DeleteFunc(application.Requires.Networks, func(network string) bool {
+			return !stack.ValidNetwork(network)
+		})
+		if len(application.Requires.Networks) == 0 {
+			return errors.New("the app release must require a shared Docker network to use --app-release")
+		}
 	}
 	if !*noInteraction {
 		if !term.FullScreen() {
 			term.Welcome("Ship Stack setup", "Configure shared Docker services and proxy routes")
 		}
-		config, err = wizard(term, dir, config, old != nil, trust, application)
+		config, err = wizard(term, dir, config, old != nil, trust, application, hostPorts)
 		if err != nil {
 			return err
 		}
@@ -316,6 +332,7 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	project.HostPorts = hostPorts
 	reports, err := saveStackSetup(ctx, term, project, old, trust)
 	if err != nil {
 		return err
@@ -323,6 +340,7 @@ func initialize(ctx context.Context, dir string, args []string) error {
 	term.Banner("Ship Stack  /  Setup complete", config.Name)
 	term.Status("Configuration and Docker files saved")
 	printSummary(term, config)
+	printPublishedPorts(term, config, reports)
 	if len(trust) > 0 {
 		var rows [][]string
 		for _, environment := range []string{stack.Development, stack.Production} {

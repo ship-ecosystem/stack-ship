@@ -8,6 +8,7 @@ case "$binary" in
 	*) binary=$(command -v "$binary") ;;
 esac
 port=${SHIP_STACK_SMOKE_PORT:-18080}
+database_port=${SHIP_STACK_SMOKE_DATABASE_PORT:-15432}
 docker info --format '{{.ServerVersion}}' >/dev/null
 tmp=$(mktemp -d)
 token=$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
@@ -31,6 +32,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 cp "$binary" "$stack/ship"
+printf 'REPORTING_HOST_PORT_5432=%s\n' "$database_port" > "$stack/.env"
+printf 'POSTGRES_HOST_PORT_5432=127.0.0.1:25432\n' > "$stack/.env.production"
 
 printf '%s\n' "ship-stack smoke ok" > "$app/index.html"
 cat > "$app/compose.yml" <<YAML
@@ -62,6 +65,7 @@ verify_route() {
 for proxy in caddy nginx traefik; do
 	stack_cli init --no-interaction --name "$network" --network "$network" \
 		--service postgres --service reporting=postgres --service redis --service seaweedfs --service garage --proxy "$proxy" \
+		--publish-development reporting:5432 --publish-production postgres:5432 \
 		--https-port "$port" --development-route api.localhost=sample-api:80,http,local \
 		--production-route api.localhost=api.example.com,public
 	case "$proxy" in
@@ -99,6 +103,16 @@ proxy_id=$(compose ps --all --quiet ship-proxy)
 stack_cli doctor > "$tmp/doctor.txt"
 grep -Fq "127.0.0.1:$port->443/tcp" "$tmp/doctor.txt"
 grep -Eq '^[[:space:]]+postgres[[:space:]].*5432/tcp' "$tmp/doctor.txt"
+reporting_binding=$(compose port reporting 5432)
+if [ "$reporting_binding" != "127.0.0.1:$database_port" ]; then
+	printf 'Unexpected reporting host binding: %s\n' "$reporting_binding" >&2
+	exit 1
+fi
+private_binding=$(docker inspect --format '{{json (index .NetworkSettings.Ports "5432/tcp")}}' "$(compose ps --quiet postgres)")
+if [ "$private_binding" != null ]; then
+	printf 'PostgreSQL was published in the development profile: %s\n' "$private_binding" >&2
+	exit 1
+fi
 
 for database in postgres reporting; do
 	compose exec -T "$database" sh -ec '
@@ -118,6 +132,13 @@ if [ -n "${SHIP_SPEC_DIR:-}" ]; then
 	node "$SHIP_SPEC_DIR/tools/check-ship-json.mjs" "$stack/ship.json"
 	stack_cli release --tag smoke --no-env
 	node "$SHIP_SPEC_DIR/tools/check-release.mjs" "$stack/dist/ship/smoke"
+	docker compose --env-file "$stack/.env.production" -f "$stack/dist/ship/smoke/docker-compose.yml" config --format json |
+		node -e '
+			const services = JSON.parse(require("node:fs").readFileSync(0)).services;
+			const postgres = services.postgres.ports?.[0];
+			if (services.reporting.ports?.length || postgres?.host_ip !== "127.0.0.1" ||
+			    postgres?.target !== 5432 || String(postgres?.published) !== "25432") process.exit(1);
+		'
 	docker run --rm --network none --entrypoint cat "$network-ship-proxy:smoke" /etc/traefik/routes.yml > "$tmp/production-routes.yml"
 	grep -Fq 'api.example.com' "$tmp/production-routes.yml"
 	grep -Fq 'X-Ship-Smoke: production' "$tmp/production-routes.yml"
@@ -126,4 +147,4 @@ fi
 stack_cli down
 docker network inspect "$network" >/dev/null
 docker volume inspect "${network}_postgres_data" "${network}_postgres-reporting_data" >/dev/null
-printf '%s\n' "Shared network, persistent volumes, development HTTPS, production routing, and provider health passed."
+printf '%s\n' "Shared network, persistent volumes, routing, service port publishing, and provider health passed."

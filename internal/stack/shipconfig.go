@@ -20,13 +20,14 @@ var canonicalName = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$`)
 var instanceName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 type shipConfig struct {
-	Schema     string            `json:"$schema,omitempty"`
-	Name       string            `json:"name,omitempty"`
-	Network    json.RawMessage   `json:"externalNetwork,omitempty"`
-	Services   map[string]string `json:"services,omitempty"`
-	SiloImage  string            `json:"siloImage,omitempty"`
-	Additional []instance        `json:"additionalServices,omitempty"`
-	Names      map[string]string `json:"serviceNames,omitempty"`
+	Schema         string            `json:"$schema,omitempty"`
+	Name           string            `json:"name,omitempty"`
+	Network        json.RawMessage   `json:"externalNetwork,omitempty"`
+	Services       map[string]string `json:"services,omitempty"`
+	SiloImage      string            `json:"siloImage,omitempty"`
+	PortPublishing PortPublishing    `json:"portPublishing,omitzero"`
+	Additional     []instance        `json:"additionalServices,omitempty"`
+	Names          map[string]string `json:"serviceNames,omitempty"`
 }
 
 type instance struct {
@@ -81,6 +82,7 @@ func Load(dir string) (Config, error) {
 	}
 	cfg.Proxy, cfg.Routes = side.Proxy, side.Routes
 	cfg.SiloImage = shared.SiloImage
+	cfg.PortPublishing = shared.PortPublishing
 	if shared.Name != "" {
 		if !canonicalName.MatchString(shared.Name) {
 			return cfg, fmt.Errorf("invalid name %q in %s", shared.Name, ConfigFile)
@@ -150,6 +152,12 @@ func (c Config) documents() (shipConfig, extras) {
 	main := shipConfig{Schema: schemaURL, Name: c.Name, Services: map[string]string{}, Names: map[string]string{}}
 	if c.SiloVariant() != SiloStandard {
 		main.SiloImage = c.SiloImage
+	}
+	if len(c.PortPublishing.Development)+len(c.PortPublishing.Production) > 0 {
+		main.PortPublishing = PortPublishing{
+			Development: append([]string{}, c.PortPublishing.Development...),
+			Production:  append([]string{}, c.PortPublishing.Production...),
+		}
 	}
 	main.Network, _ = json.Marshal(c.Network)
 	side := extras{Proxy: c.Proxy, Routes: c.Routes, LegacyAliases: map[string]string{}}

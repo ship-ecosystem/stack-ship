@@ -118,6 +118,9 @@ func (p *Project) productionSettings() ([]byte, releaseEnv, error) {
 	if err != nil {
 		return nil, releaseEnv{}, fmt.Errorf("%s: invalid settings", ProductionEnv)
 	}
+	if err := p.Config.ValidateHostPorts(Production, values); err != nil {
+		return nil, releaseEnv{}, fmt.Errorf("%s: %w", ProductionEnv, err)
+	}
 	settings := releaseSettings(p.productionPlan.Compose, values)
 	for _, key := range settings.Keys {
 		if !envName.MatchString(key) {

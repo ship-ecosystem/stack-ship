@@ -22,10 +22,11 @@ import (
 var schemas embed.FS
 
 type Plan struct {
-	Compose     []byte
-	Assets      map[string][]byte
-	Settings    map[string]Setting
-	Connections map[string]map[string]string
+	Compose        []byte
+	Assets         map[string][]byte
+	Settings       map[string]Setting
+	Connections    map[string]map[string]string
+	PublishedPorts []PublishedPort
 }
 
 type Setting struct {
@@ -49,10 +50,14 @@ func Build(config Config) (*Plan, error) {
 }
 
 func buildPlan(config Config, profile string) (*Plan, error) {
+	ports, err := config.publishedPorts(profile)
+	if err != nil {
+		return nil, err
+	}
 	config = config.ForEnvironment(profile)
 	plan := &Plan{
 		Assets: map[string][]byte{}, Settings: map[string]Setting{},
-		Connections: map[string]map[string]string{},
+		Connections: map[string]map[string]string{}, PublishedPorts: ports,
 	}
 	for _, name := range []string{"ship.schema.json", "ship-release.schema.json"} {
 		data, err := schemas.ReadFile("schema/" + name)
@@ -71,6 +76,11 @@ func buildPlan(config Config, profile string) (*Plan, error) {
 			return nil, err
 		}
 		services[name] = model
+	}
+	for _, port := range ports {
+		service := services[port.Service]
+		mappings, _ := service["ports"].([]string)
+		service["ports"] = append(mappings, port.mapping(profile))
 	}
 	networks := map[string]any{"shared": map[string]any{"name": config.Network, "external": true}}
 	if config.Proxy.Provider != "none" {
@@ -105,7 +115,6 @@ func buildPlan(config Config, profile string) (*Plan, error) {
 	if len(volumes) > 0 {
 		model["volumes"] = volumes
 	}
-	var err error
 	plan.Compose, err = yamlFile(model)
 	if err != nil {
 		return nil, err
@@ -227,14 +236,6 @@ func (p *Plan) service(config Config, profile, name, key string, provider catalo
 		}
 	}
 
-	if _, found := raw["expose"]; !found {
-		switch key {
-		case "mercure":
-			raw["expose"] = []any{80}
-		case "centrifugo":
-			raw["expose"] = []any{8000}
-		}
-	}
 	p.Connections[name] = make(map[string]string, len(connection))
 	for _, field := range slices.Sorted(maps.Keys(connection)) {
 		p.Connections[name][field] = p.substitute(name, key, connection[field])

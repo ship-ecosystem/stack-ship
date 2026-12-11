@@ -13,7 +13,7 @@ import (
 	"github.com/ship-ecosystem/stack-ship/internal/ui"
 )
 
-func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, trust map[string]trustSetupChoice, release *stack.AppRelease) (stack.Config, error) {
+func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, trust map[string]trustSetupChoice, release *stack.AppRelease, hostPorts map[string]map[string]string) (stack.Config, error) {
 	var steps []func() error
 	optional := map[int]func() bool{}
 	addOptional := func(when func() bool, run func() error) {
@@ -25,7 +25,7 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 			before := config.Name
 			name, err := term.Text("Stack name", "The Compose project name also identifies its persistent volumes.", before, func(name string) error {
 				if !stack.ValidName(name) {
-					return errors.New("Use lowercase letters, numbers, hyphens or underscores.")
+					return errors.New("Use 1–48 lowercase letters, digits, hyphens or underscores.")
 				}
 				return nil
 			})
@@ -41,7 +41,10 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 	steps = append(steps, func() error {
 		value, err := term.Text("Shared Docker network", "Use this network name in each app's ship.json.", config.Network, func(value string) error {
 			if !stack.ValidNetwork(value) {
-				return errors.New("Enter a valid Docker network name.")
+				return errors.New("Use a Docker network name such as my-stack-shared.")
+			}
+			if release != nil && release.CheckNetwork(value) != nil {
+				return fmt.Errorf("Choose a network from the app release: %s.", strings.Join(release.Requires.Networks, ", "))
 			}
 			return nil
 		})
@@ -89,29 +92,34 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 	custom := func(environment string) bool {
 		return config.Proxy.Provider == "caddy" && config.ForEnvironment(environment).Proxy.Caddyfile != ""
 	}
-	addOptional(hasProxy, func() error { return proxyListener(term, &config.Proxy, stack.Development) })
 	addOptional(func() bool {
 		return hasProxy() && (!custom(stack.Development) || (!custom(stack.Production) && len(config.Routes) > 0))
 	}, func() error {
 		var upstreams []stack.ReleaseUpstream
 		if release != nil {
-			if err := release.CheckNetwork(config.Network); err != nil {
-				return err
-			}
 			upstreams = release.HTTP
 		}
 		return proxyRoutes(term, &config, upstreams)
+	})
+	addOptional(hasProxy, func() error {
+		development := config.ForEnvironment(stack.Development)
+		return proxyListener(term, &config.Proxy, development.Routes, stack.Development)
 	})
 	addOptional(func() bool {
 		return hasProxy() && (custom(stack.Production) || slices.ContainsFunc(config.Routes, func(route stack.Route) bool { return route.Production != nil }))
 	}, func() error {
 		production := config.ForEnvironment(stack.Production)
-		if err := proxyListener(term, &production.Proxy, stack.Production); err != nil {
+		if err := proxyListener(term, &production.Proxy, production.Routes, stack.Production); err != nil {
 			return err
 		}
 		config.Proxy.Production = &stack.Listener{Bind: production.Proxy.Bind, HTTPPort: production.Proxy.HTTPPort, HTTPSPort: production.Proxy.HTTPSPort}
 		return nil
 	})
+	for _, environment := range []string{stack.Development, stack.Production} {
+		addOptional(func() bool { return len(config.AvailablePorts()) != 0 }, func() error {
+			return choosePublishedPorts(term, dir, &config, environment, hostPorts)
+		})
+	}
 	for _, environment := range []string{stack.Development, stack.Production} {
 		addOptional(func() bool {
 			return !custom(environment) && config.ForEnvironment(environment).Proxy.Provider != "none"
@@ -121,6 +129,9 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 	}
 	steps = append(steps, func() error {
 		preview := config
+		for _, environment := range []string{stack.Development, stack.Production} {
+			keepAvailablePorts(&preview, environment)
+		}
 		if preview.Proxy.Provider == "none" {
 			preview.Routes = []stack.Route{}
 		}
@@ -137,6 +148,7 @@ func wizard(term *ui.Terminal, dir string, config stack.Config, existing bool, t
 			}
 			return ui.Back
 		}
+		project.HostPorts = hostPorts
 		if err := term.Review(previewLines(project, trust)); err != nil {
 			return err
 		}
@@ -287,13 +299,10 @@ func pickNamedInstance(term *ui.Terminal, services map[string]string) (string, s
 			entry, _ := catalog.Find(provider)
 			name, err = term.Text("Name this instance", entry.Label+" · Choose a unique Docker name, e.g. reporting.", name, func(value string) error {
 				alias := strings.ToLower(value)
-				if _, _, err := stack.ParseService(alias + "=" + provider); err != nil {
-					return err
-				}
-				if alias == provider || services[alias] != "" {
+				if alias == provider {
 					return fmt.Errorf("choose a distinct name for %s", alias)
 				}
-				return nil
+				return stack.ValidateNewServiceName(alias, services)
 			})
 			return err
 		},
@@ -312,29 +321,46 @@ func pickNamedInstance(term *ui.Terminal, services map[string]string) (string, s
 	return strings.ToLower(name), provider, nil
 }
 
-func proxyListener(term *ui.Terminal, proxy *stack.Proxy, environment string) error {
-	bind, err := term.Select("Proxy listener · "+environment, "Public HTTPS requires the all-interfaces listener and ports 80 and 443.", []ui.Option{
+func proxyListener(term *ui.Terminal, proxy *stack.Proxy, routes []stack.Route, environment string) error {
+	public := slices.ContainsFunc(routes, func(route stack.Route) bool { return route.TLS == "public" })
+	publicListener := stack.DefaultProductionListener()
+	detail := "Choose which network interfaces can reach the reverse proxy."
+	options := []ui.Option{
 		{Key: "127.0.0.1", Label: "This machine (127.0.0.1)", Detail: "Local development"},
 		{Key: "0.0.0.0", Label: "All IPv4 interfaces (0.0.0.0)", Detail: "Other devices and servers"},
-	}, proxy.Bind)
-	if err != nil {
-		return err
 	}
-	proxy.Bind = bind
-	_, err = term.Text("Proxy host ports", "HTTP, HTTPS. Container ports are 80 and 443.", fmt.Sprintf("%d, %d", proxy.HTTPPort, proxy.HTTPSPort), func(value string) error {
-		http, https, present := strings.Cut(value, ",")
-		httpPort, err1 := strconv.Atoi(strings.TrimSpace(http))
-		httpsPort, err2 := strconv.Atoi(strings.TrimSpace(https))
-		if !present || err1 != nil || err2 != nil || httpPort < 1 || httpPort > 65535 || httpsPort < 1 || httpsPort > 65535 || httpPort == httpsPort {
-			return errors.New("Enter two distinct ports between 1 and 65535.")
+	if public {
+		detail = "Public HTTPS requires all IPv4 interfaces and ports 80 and 443."
+		options = options[1:]
+	}
+	active := proxy.Bind
+	for {
+		bind, err := term.Select("Proxy listener · "+environment, detail, options, active)
+		if err != nil {
+			return err
 		}
-		proxy.HTTPPort, proxy.HTTPSPort = httpPort, httpsPort
-		return nil
-	})
-	if errors.Is(err, ui.Back) {
-		return proxyListener(term, proxy, environment)
+		active = bind
+		portHint := "Enter HTTP, HTTPS host ports, for example 80, 443."
+		if public {
+			portHint = "A public HTTPS route requires HTTP port 80 and HTTPS port 443."
+		}
+		_, err = term.Text("Proxy host ports", portHint, fmt.Sprintf("%d, %d", proxy.HTTPPort, proxy.HTTPSPort), func(value string) error {
+			http, https, present := strings.Cut(value, ",")
+			httpPort, err1 := strconv.ParseUint(strings.TrimSpace(http), 10, 16)
+			httpsPort, err2 := strconv.ParseUint(strings.TrimSpace(https), 10, 16)
+			if !present || err1 != nil || err2 != nil || httpPort == 0 || httpsPort == 0 || httpPort == httpsPort {
+				return errors.New("Enter two distinct ports between 1 and 65535.")
+			}
+			if public && (int(httpPort) != publicListener.HTTPPort || int(httpsPort) != publicListener.HTTPSPort) {
+				return errors.New("Public HTTPS requires 80, 443.")
+			}
+			proxy.Bind, proxy.HTTPPort, proxy.HTTPSPort = bind, int(httpPort), int(httpsPort)
+			return nil
+		})
+		if !errors.Is(err, ui.Back) {
+			return err
+		}
 	}
-	return err
 }
 
 func proxyRoutes(term *ui.Terminal, config *stack.Config, upstreams []stack.ReleaseUpstream) error {
@@ -427,11 +453,10 @@ func editRoute(term *ui.Terminal, config *stack.Config, route stack.Route, index
 					return err
 				}
 			}
-			_, err := term.Text("Upstream service and port", "Example api-web:3000. Use the service name and its container port.", initial, func(value string) error {
-				service, portText, found := strings.Cut(value, ":")
-				port, err := strconv.Atoi(portText)
-				if !found || err != nil || !stack.ValidUpstream(service, port) {
-					return errors.New("Enter a lowercase service name and container port.")
+			_, err := term.Text("Upstream service and port", "Use service:port, for example web:3000.", initial, func(value string) error {
+				service, port, err := stack.ParseUpstream(value)
+				if err != nil {
+					return err
 				}
 				route.Service, route.Port = service, port
 				return nil
@@ -559,7 +584,7 @@ func chooseTLS(term *ui.Terminal, proxy *stack.Proxy, route *stack.Route, enviro
 		candidate.TLS = mode
 		listener := *proxy
 		if mode == "public" {
-			listener.Bind, listener.HTTPPort, listener.HTTPSPort = "0.0.0.0", 80, 443
+			listener = listener.WithListener(stack.DefaultProductionListener())
 		}
 		if err := candidate.Validate(listener); err != nil {
 			_, answer := term.Select("Choose a different TLS mode", err.Error(), []ui.Option{
@@ -628,6 +653,13 @@ func previewLines(project *stack.Project, trust map[string]trustSetupChoice) []s
 			if choice, ok := trust[environment]; ok {
 				lines = append(lines, "  Trusted proxies  "+choice.summary())
 			}
+		}
+	}
+	portRows := publishedPortRows(config, project.HostPorts)
+	if len(portRows) > 0 {
+		lines = append(lines, "", "Published service ports")
+		for _, row := range portRows {
+			lines = append(lines, fmt.Sprintf("  %s  %s  →  %s", row[0], row[1], row[2]))
 		}
 	}
 	lines = append(lines, "", "Files to write or refresh")

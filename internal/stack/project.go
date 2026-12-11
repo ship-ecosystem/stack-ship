@@ -24,6 +24,7 @@ type Project struct {
 	Config         Config
 	Plan           *Plan
 	productionPlan *Plan
+	HostPorts      map[string]map[string]string
 }
 
 func Open(dir string) (*Project, error) {
@@ -163,7 +164,9 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 
 func sameConfig(a, b Config) bool {
 	return a.Name == b.Name && a.Network == b.Network && a.SiloVariant() == b.SiloVariant() && reflect.DeepEqual(a.Proxy, b.Proxy) &&
-		maps.Equal(a.Services, b.Services) && reflect.DeepEqual(a.Routes, b.Routes)
+		maps.Equal(a.Services, b.Services) && reflect.DeepEqual(a.Routes, b.Routes) &&
+		slices.Equal(a.PortPublishing.Development, b.PortPublishing.Development) &&
+		slices.Equal(a.PortPublishing.Production, b.PortPublishing.Production)
 }
 
 func appendLine(data []byte, line string) []byte {
@@ -210,6 +213,11 @@ func (p *Project) Environment() (map[string]string, error) {
 			values[key] = value
 		}
 	}
+	for _, port := range p.Plan.PublishedPorts {
+		if value, exists := os.LookupEnv(port.Variable()); exists {
+			values[port.Variable()] = value
+		}
+	}
 	return values, nil
 }
 
@@ -235,6 +243,9 @@ func (p *Project) ValidateGenerated() error {
 	values, err := p.Environment()
 	if err != nil {
 		return err
+	}
+	if err := p.Config.ValidateHostPorts(Development, values); err != nil {
+		return fmt.Errorf("%s: %w", EnvFile, err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.Plan.Settings)) {
 		setting := p.Plan.Settings[key]

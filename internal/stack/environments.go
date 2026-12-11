@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -128,7 +129,25 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 		if err != nil {
 			return nil, err
 		}
-		file.data, err = p.addConnections(p.environmentPlan(file.file), file.data, values, false)
+		environment := Development
+		if file.file == ProductionEnv {
+			environment = Production
+		}
+		requested := maps.Clone(values)
+		maps.Copy(requested, p.HostPorts[environment])
+		resolved, err := p.Config.ResolveHostPorts(environment, requested, false)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file.file, err)
+		}
+		plan := p.environmentPlan(file.file)
+		for _, port := range plan.PublishedPorts {
+			key := port.Variable()
+			if value := resolved[key]; values[key] != value {
+				file.data = putSetting(file.data, key, value)
+				values[key] = value
+			}
+		}
+		file.data, err = p.addConnections(plan, file.data, values, false)
 		if err != nil {
 			return nil, err
 		}
@@ -163,6 +182,12 @@ func (p *Project) prepareEnvironments(previous *Config) ([]envUpdate, error) {
 				continue
 			} else {
 				file.data = appendLine(file.data, "# "+key+"="+setting.Default)
+			}
+		}
+		for _, port := range plan.PublishedPorts {
+			key := port.Variable()
+			if _, present := custom[key]; !present {
+				file.data = appendLine(file.data, fmt.Sprintf("# %s=%d", key, port.DefaultHost))
 			}
 		}
 		file.data = appendLine(file.data, exampleEnd)

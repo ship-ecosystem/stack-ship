@@ -38,13 +38,14 @@ var (
 )
 
 type Config struct {
-	Name        string            `json:"name"`
-	Network     string            `json:"network"`
-	Services    map[string]string `json:"services"`
-	SiloImage   string            `json:"siloImage,omitempty"`
-	Proxy       Proxy             `json:"proxy"`
-	Routes      []Route           `json:"routes"`
-	development bool
+	Name           string            `json:"name"`
+	Network        string            `json:"network"`
+	Services       map[string]string `json:"services"`
+	SiloImage      string            `json:"siloImage,omitempty"`
+	PortPublishing PortPublishing    `json:"portPublishing,omitzero"`
+	Proxy          Proxy             `json:"proxy"`
+	Routes         []Route           `json:"routes"`
+	development    bool
 }
 
 type Proxy struct {
@@ -193,7 +194,7 @@ func (c Config) Validate() error {
 	prefixes := map[string]string{}
 	for _, name := range ServiceNames(c) {
 		provider := c.Services[name]
-		if !dnsLabel.MatchString(name) || name == ProxyName || name == acmeService {
+		if !validServiceName(name) {
 			return fmt.Errorf("invalid service name %q (use a lowercase DNS label; %s is reserved)", name, ProxyName)
 		}
 		prefix := envPrefix(name)
@@ -240,6 +241,9 @@ func (c Config) Validate() error {
 		if err := c.ForEnvironment(environment).validateEndpoints(environment); err != nil {
 			return fmt.Errorf("%s: %w", environment, err)
 		}
+		if _, err := c.publishedPorts(environment); err != nil {
+			return fmt.Errorf("%s: %w", environment, err)
+		}
 	}
 	return nil
 }
@@ -282,7 +286,43 @@ func ValidHost(host string) bool {
 }
 
 func ValidUpstream(service string, port int) bool {
-	return dnsLabel.MatchString(service) && service != ProxyName && service != acmeService && validPort(port)
+	return validServiceName(service) && validPort(port)
+}
+
+// ParseUpstream reads the Docker service name and container port of a route.
+func ParseUpstream(value string) (string, int, error) {
+	service, portText, found := strings.Cut(value, ":")
+	if !found || service == "" || portText == "" || strings.Contains(portText, ":") {
+		return "", 0, errors.New("Use service:port, for example web:3000.")
+	}
+	if !validServiceName(service) {
+		return "", 0, errors.New("Use a lowercase Docker service name, such as api-web.")
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return "", 0, errors.New("Enter a container port from 1 to 65535.")
+	}
+	return service, int(port), nil
+}
+
+func validServiceName(name string) bool {
+	return dnsLabel.MatchString(name) && name != ProxyName && name != acmeService
+}
+
+func ValidateNewServiceName(name string, services map[string]string) error {
+	if !validServiceName(name) {
+		return errors.New("Use a lowercase Docker service name, such as reporting.")
+	}
+	if _, exists := services[name]; exists {
+		return fmt.Errorf("duplicate service name %q", name)
+	}
+	prefix := envPrefix(name)
+	for other := range services {
+		if prefix == envPrefix(other) {
+			return fmt.Errorf("%s and %s use the same environment prefix", name, other)
+		}
+	}
+	return nil
 }
 
 func (r Route) Validate(proxy Proxy) error {
@@ -320,7 +360,7 @@ func ParseService(value string) (string, string, error) {
 	if !explicit {
 		provider = name
 	}
-	if !dnsLabel.MatchString(name) || name == ProxyName || name == acmeService {
+	if !validServiceName(name) {
 		return "", "", fmt.Errorf("invalid service name %q", name)
 	}
 	if _, found := catalog.Find(provider); !found {
@@ -333,10 +373,12 @@ func ParseService(value string) (string, string, error) {
 func ParseRoute(value string) (Route, error) {
 	host, target, found := strings.Cut(value, "=")
 	fields := strings.Split(target, ",")
-	service, portText, portFound := strings.Cut(fields[0], ":")
-	port, err := strconv.Atoi(portText)
-	if !found || !portFound || err != nil || len(fields) > 3 {
+	if !found || len(fields) > 3 {
 		return Route{}, fmt.Errorf("invalid route %q; use HOST=SERVICE:PORT[,PROTOCOL[,TLS]]", value)
+	}
+	service, port, err := ParseUpstream(fields[0])
+	if err != nil {
+		return Route{}, fmt.Errorf("invalid route %q: %w", value, err)
 	}
 	route := Route{Host: strings.ToLower(strings.TrimSpace(host)), Service: service, Port: port, Protocol: "http", TLS: "off"}
 	if len(fields) > 1 {

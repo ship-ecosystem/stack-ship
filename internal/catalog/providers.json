@@ -237,6 +237,7 @@
     "label": "Mercure (Server-Sent Events)",
     "profile": {
       "compose": {
+        "expose": [80],
         "environment": {
           "SERVER_NAME": ":80",
           "MERCURE_PUBLISHER_JWT_KEY": "${SHIPSEED_MERCURE_JWT_SECRET:?SHIPSEED_MERCURE_JWT_SECRET is required in .env.production}",
@@ -840,6 +841,7 @@
     "label": "Centrifugo (WebSockets, any framework)",
     "profile": {
       "compose": {
+        "expose": [8000],
         "environment": {
           "CENTRIFUGO_HTTP_API_KEY": "${SHIPSEED_CENTRIFUGO_API_KEY:?set a real value in .env.production}",
           "CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY": "${SHIPSEED_CENTRIFUGO_TOKEN_SECRET:?set a real value in .env.production}",

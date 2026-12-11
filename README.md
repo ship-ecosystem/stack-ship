@@ -11,6 +11,7 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
   - [Download an archive manually](#download-an-archive-manually)
   - [Build from source](#build-from-source)
 - [Services](#services)
+  - [Publish service ports](#publish-service-ports)
   - [Silo on older CPUs](#silo-on-older-cpus)
 - [Connect an app](#connect-an-app)
 - [Proxy options and overrides](#proxy-options)
@@ -27,7 +28,7 @@ Stack Ship manages shared Docker Compose infrastructure for applications that de
   - [Test both proxy profiles from source](#test-both-proxy-profiles-from-source)
   - [Test installers and the wizard](#test-installers-and-the-wizard)
 
-The stack owns its Compose project, network setup, and service volumes. Each app can run its own `up`, `down`, and `release` commands. Backing services are reachable on the shared network by their Compose service names. The stack publishes host ports for the configured proxy listeners.
+The stack owns its Compose project, network setup, and service volumes. Each app can run its own `up`, `down`, and `release` commands. Backing services are reachable on the shared network by their Compose service names. The stack publishes configured proxy listeners and any service ports you select.
 
 ```mermaid
 flowchart LR
@@ -190,6 +191,17 @@ Use these provider IDs with the repeatable `--service` option. The generated env
 
 For example, `--service postgres --service reporting=postgres` creates two independent PostgreSQL services named `postgres` and `reporting`. Each has its own connection settings and data volume. Select images that support the deployment host's architecture.
 
+### Publish service ports
+
+In `./ship init`, choose which service endpoints to publish in development and production from two separate checklists. Leave a checklist empty to skip direct host bindings for that environment. Ship suggests a host port for each selected endpoint and shows the bindings in the review. Development binds to `127.0.0.1`. For production, enter a port to bind all interfaces or an IP and port such as `127.0.0.1:15432` to bind a specific address.
+
+```sh
+./ship init --no-interaction --service postgres --service reporting=postgres \
+  --publish-development postgres:5432 --publish-production reporting:5432
+```
+
+Use Compose service names, including any instance names you chose. Repeat a flag to select several endpoints. Each supplied flag replaces the saved list for its environment. Pass `none` to clear that list. When you publish service ports, Ship records both lists in `ship.json` under `portPublishing`. To customize a host port after unattended setup, edit the corresponding key in `.env` for development or `.env.production` for production. For example, set `POSTGRES_HOST_PORT_5432=15432` in `.env` and run `./ship up` to reach PostgreSQL at `127.0.0.1:15432`. Use `./ship build` or `./ship release` for the production profile.
+
 ### Silo on older CPUs
 
 When Silo is selected, `./ship init` asks which image to use for all Silo instances in development and production.
@@ -263,7 +275,7 @@ Proxy-independent routes live in `ship-stack.json`, alongside the shared configu
 
 ### Development HTTPS and production domains
 
-In `init`, enter the app's shared network alias and container port. Choose the development hostname and HTTPS mode, then add a production hostname or select **Development only**. The wizard suggests a `*.localhost` name and local HTTPS for development, and reviews both URLs before saving.
+In `init`, enter the app's shared network alias and container port as `SERVICE:PORT`, for example `api-web:3000`. If the entry is invalid, the wizard asks you to correct it before moving on. Choose the development hostname and HTTPS mode, then add a production hostname or select **Development only**. The wizard suggests a `*.localhost` name and local HTTPS for development, and reviews both URLs before saving.
 
 The following unattended setup assumes `api-web` listens on port `3000` inside its container and is attached to the shared network. Replace `api.example.com` with your production hostname before deployment.
 
