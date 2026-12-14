@@ -476,7 +476,12 @@ Refresh validates changed proxy settings before applying them. It leaves a runni
 
 Rerun `./ship init` to update the generated files, or use `./ship init --no-interaction` to refresh them with the saved choices. Init preserves explicit private settings and marks settings as added, updated, kept, or removed in the report. The report masks credentials. Production credentials start with the local values so existing volumes continue to work, and you can set independent values in `.env.production`. To rotate a password for a running service, update it at the provider and change the application settings together.
 
-When upgrading, replace the project executable and run `./ship init --no-interaction`. Ship Stack migrates its old `STACK_` and `CONNECT_` names to a single key per setting, such as `SILO_AWS_BUCKET`. It preserves saved credentials and independent production values. Update references to old names in any custom Compose overrides. Ship Stack also removes its old per-service connection exports and repairs legacy generated Garage RPC secrets while preserving S3 credentials and Docker volumes. Keep private env files, TLS keys, and releases out of Git.
+Before running setup on an older stack, move any `STACK_` or `CONNECT_`
+environment values to their current unprefixed keys in both environment files.
+For example, use `SILO_AWS_BUCKET` for the bucket setting. Keep each environment's
+current credentials, and update references in custom Compose overrides. If
+Garage has an obsolete RPC secret, set its RPC setting to a 32-byte hexadecimal
+secret. Keep the S3 credentials and Docker volume names when reconfiguring Garage.
 
 On upgrade, `init` regenerates the Docker assets under `docker/ship/`. Update any custom Compose paths that should use the new generated files. The old `docker/ship-stack/` directory is available for reviewing local changes and references before removing it.
 

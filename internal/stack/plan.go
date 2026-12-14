@@ -340,15 +340,10 @@ func (s Setting) generate() (string, error) {
 }
 
 var (
-	legacySecret   = regexp.MustCompile(`^Sh9_[0-9a-f]{48}$`)
 	garageID       = regexp.MustCompile(`^[A-Za-z0-9_.-]{8,}$`)
 	garageS3Secret = regexp.MustCompile(`^[!-~]{16,}$`)
 	garageRPC      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
-
-func (s Setting) invalidLegacy(value string) bool {
-	return s.format == "garage-rpc" && legacySecret.MatchString(value)
-}
 
 func (s Setting) validate(key, value string) error {
 	switch s.format {

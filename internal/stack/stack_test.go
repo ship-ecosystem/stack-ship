@@ -283,7 +283,7 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, StackFile), legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := []byte("# preserved\nSTACK_POSTGRES_DB_PASSWORD=local-override\nAPP_CUSTOM=previous\n")
+	env := []byte("# preserved\nPOSTGRES_DB_PASSWORD=local-override\nAPP_CUSTOM=previous\n")
 	if err := os.WriteFile(filepath.Join(dir, EnvFile), env, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -317,13 +317,6 @@ func TestInitMigratesSharedConfigAndReportsEnvironmentChanges(t *testing.T) {
 	}
 	settings = bytes.Replace(settings, []byte("local-override"), []byte("production-override"), 1)
 	if err := os.WriteFile(filepath.Join(dir, ProductionEnv), settings, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyDir := filepath.Join(dir, ".ship-stack", "connections")
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "reporting.env"), []byte(legacyConnectionHeader+"DB_HOST=reporting\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	next, err := Load(dir)
@@ -410,7 +403,7 @@ func TestProductionProxyBuildEmbedsConfigsWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
+func TestGarageRequiresAValidRPCSecret(t *testing.T) {
 	dir := t.TempDir()
 	config := ForDirectory(dir)
 	config.Services["objects"] = "garage"
@@ -418,45 +411,16 @@ func TestGarageRepairsLegacyRPCWithoutRotatingS3Credentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := "STACK_OBJECTS_GARAGE_RPC_SECRET=Sh9_" + strings.Repeat("1", 48) + "\n" +
-		"STACK_OBJECTS_AWS_ACCESS_KEY_ID=AK" + strings.Repeat("1", 18) + "\n" +
-		"STACK_OBJECTS_AWS_SECRET_ACCESS_KEY=Sh9_" + strings.Repeat("2", 48) + "\n"
-	prodOverride := strings.Repeat("b", 64)
-	for key, value := range map[string]string{EnvFile: dev, ProductionEnv: "STACK_OBJECTS_GARAGE_RPC_SECRET=" + prodOverride + "\n"} {
-		if err := os.WriteFile(filepath.Join(dir, key), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := project.Save(nil); err != nil {
+	dev := "OBJECTS_GARAGE_RPC_SECRET=Sh9_" + strings.Repeat("1", 48) + "\n"
+	path := filepath.Join(dir, EnvFile)
+	if err := os.WriteFile(path, []byte(dev), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	values, err := project.Environment()
-	if err != nil {
-		t.Fatal(err)
+	if err := project.Save(nil); err == nil || !strings.Contains(err.Error(), "OBJECTS_GARAGE_RPC_SECRET must be a 32-byte") {
+		t.Fatalf("expected a diagnostic for an invalid RPC secret, got %v", err)
 	}
-	for _, key := range []string{"OBJECTS_GARAGE_RPC_SECRET", "OBJECTS_AWS_ACCESS_KEY_ID", "OBJECTS_AWS_SECRET_ACCESS_KEY"} {
-		setting := project.Plan.Settings[key]
-		if err := setting.validate(key, values[key]); err != nil {
-			t.Fatal(err)
-		}
-		if setting.invalidLegacy(values[key]) {
-			t.Errorf("%s retained an invalid generated value", key)
-		}
-	}
-	if values["OBJECTS_AWS_ACCESS_KEY_ID"] != "AK"+strings.Repeat("1", 18) ||
-		values["OBJECTS_AWS_SECRET_ACCESS_KEY"] != "Sh9_"+strings.Repeat("2", 48) {
-		t.Fatal("upgrading Garage changed an existing S3 key pair")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, ProductionEnv))
-	if err != nil {
-		t.Fatal(err)
-	}
-	prod, err := parseEnv(data)
-	if err != nil || prod["OBJECTS_GARAGE_RPC_SECRET"] != prodOverride {
-		t.Fatalf("valid production override was changed: %v", err)
-	}
-	connection, err := project.Plan.ConnectionEnv("objects", values)
-	if err != nil || connection["AWS_ACCESS_KEY_ID"] != values["OBJECTS_AWS_ACCESS_KEY_ID"] {
-		t.Error("connection setting does not match the migrated credential")
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != dev {
+		t.Fatalf("setup changed existing settings: %v", err)
 	}
 }

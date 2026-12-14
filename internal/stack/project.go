@@ -159,7 +159,7 @@ func (p *Project) save(previous *Config, report *[]EnvReport) error {
 	if err := p.write(StackFile, append(extra, '\n'), 0o644); err != nil {
 		return err
 	}
-	return cleanLegacyConnections(p.Dir)
+	return nil
 }
 
 func sameConfig(a, b Config) bool {
