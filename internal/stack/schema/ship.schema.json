@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/ship-ecosystem/spec/main/schemas/ship.schema.json",
   "title": "ship.json",
-  "description": "Project configuration for the Ship ecosystem (PHP Ship, Python Ship, JavaScript Ship). The source of truth is https://github.com/ship-ecosystem/spec; producers keep a copy that their CI checks against it. Fields marked PHP, Python or JavaScript are read only by that package; the others mean the same in every producer.",
+  "description": "Project configuration for Ship producers. The source of truth is https://github.com/ship-ecosystem/spec; producers keep a copy that their CI checks against it. Fields marked for a specific package apply to that producer. Shared fields have the same meaning across producer profiles.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -96,13 +96,9 @@
       ],
       "description": "Silo's image variant. The standard image needs an x86-64-v2 CPU."
     },
-    "publishPorts": {
-      "type": "boolean",
-      "description": "Publish the app's port to the host in production. Development always publishes on 127.0.0.1."
-    },
     "portPublishing": {
       "type": "object",
-      "description": "Explicitly select the generated ports to publish per environment. Takes precedence over publishPorts. Development binds to localhost; production can bind to all host interfaces. Empty lists publish no ports in that environment.",
+      "description": "Explicitly select the generated ports to publish per environment. When omitted, use the producer's development defaults and publish no production ports. Development binds to localhost; production can bind to all host interfaces. Empty lists publish no ports in that environment.",
       "additionalProperties": false,
       "required": ["development", "production"],
       "properties": {
@@ -111,6 +107,18 @@
       },
       "examples": [
         { "development": ["webserver:80", "postgres:5432"], "production": [] }
+      ]
+    },
+    "appVolumes": {
+      "type": "object",
+      "description": "Python Ship: named volumes mounted in the app and its processes in development and production. Use distinct, non-overlapping subdirectories of /app.",
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^/app(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9_.-]+)+$"
+      },
+      "examples": [
+        { "chrome_profiles": "/app/storage/chrome-profiles" }
       ]
     },
     "hostUser": {
